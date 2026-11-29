@@ -1,0 +1,128 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --clinical-teal: #0f766e;
+  --surface: #f8fafc;
+}
+
+html,
+body {
+  background: var(--surface);
+  color: #0f172a;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  min-height: 100dvh;
+}
+
+/* 44px minimum touch target for every interactive control on mobile. */
+.touch-target {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Scrollable prescription card list without visible scrollbar chrome. */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #99f6e4 transparent;
+}
+
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #99f6e4;
+  border-radius: 999px;
+}
+
+/* ---------------------------------------------------------------------------
+   Thermal printer view: 58mm paper width.
+   The @media print block hides everything except the slip element.
+   --------------------------------------------------------------------------- */
+@media print {
+  @page {
+    size: 58mm auto;
+    margin: 2mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .thermal-slip,
+  .thermal-slip * {
+    visibility: visible !important;
+  }
+
+  .thermal-slip {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 58mm !important;
+    max-width: 58mm !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .thermal-slip .thermal-hide {
+    display: none !important;
+  }
+}
+
+/* Screen-only preview of the 58mm slip. */
+.thermal-slip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  width: 58mm;
+  max-width: 100%;
+}
+
+/* Animated WhatsApp tick states. */
+@keyframes tick-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.tick-pop {
+  animation: tick-pop 260ms ease-out;
+}
+
+/* Recording pulse on the hold-to-dictate button. */
+@keyframes mic-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(15, 118, 110, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 14px rgba(15, 118, 110, 0);
+  }
+}
+
+.mic-pulse {
+  animation: mic-pulse 1.5s ease-out infinite;
+}
