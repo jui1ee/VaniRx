@@ -1,0 +1,832 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { useVoiceDictation } from "@/hooks/useVoiceDictation";
+import { formatMedicineLabel, gridLabel } from "@/lib/parser";
+import type {
+  Capabilities,
+  Medicine,
+  ParsedPrescription,
+  PatientLanguage,
+  Prescription,
+} from "@/lib/types";
+import { PATIENT_LANGUAGES } from "@/lib/types";
+
+/**
+ * Doctor Workspace — the left pane of the app.
+ *
+ * Owns the whole 5-step flow: capture -> clean -> extract -> confirm -> send.
+ */
+
+/** Props for {@link DoctorWorkspace}. */
+export interface DoctorWorkspaceProps {
+  capabilities: Capabilities | null;
+  /** Called when a prescription is approved, so the right pane can show it. */
+  onApproved: (rx: Prescription) => void;
+}
+
+/** The 4 one-click demo presets. */
+export const PRESETS: { label: string; hint: string; transcript: string }[] = [
+  {
+    label: "Preset 1 — Self-correction",
+    hint: "“Dolo 500… actually Dolo 650”",
+    transcript:
+      "Ramesh ji, viral fever hai. Dolo 500... actually Dolo 650 subah-shaam khane ke baad teen din, aur Pan-D roz subah khali pet paanch din.",
+  },
+  {
+    label: "Preset 2 — Ambiguous drug",
+    hint: "“Azithal 250” (misspelt)",
+    transcript:
+      "Sunita devi ko throat infection hai, Azithal 250 subah ek baar teen din.",
+  },
+  {
+    label: "Preset 3 — Schedule X",
+    hint: "Zolpidem-X 10",
+    transcript:
+      "Vikram ji ko severe insomnia hai, Zolpidem-X 10 raat ko sone se pehle paanch din.",
+  },
+  {
+    label: "Preset 4 — Voice Snippet",
+    hint: "“Viral Fever Protocol”",
+    transcript:
+      "Meera ji ko viral fever hai, Viral Fever Protocol paanch din.",
+  },
+];
+
+/** The exact copy shown when the capture is too short or empty. */
+export const UNCLEAR_MESSAGE = "Audio unclear — hold mic closer and repeat medicine names.";
+
+/** Patient details captured in Step 1. */
+interface PatientDetails {
+  name: string;
+  age: string;
+  language: PatientLanguage;
+  phone: string;
+}
+
+/** Card-level edit state. */
+interface CardState {
+  brand_name: string;
+  generic_name: string;
+  strength: string;
+  timing_grid: Medicine["timing_grid"];
+  food_rule: Medicine["food_rule"];
+  duration_days: number;
+  schedule_class: Medicine["schedule_class"];
+}
+
+/** The Doctor Workspace component. */
+export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspaceProps) {
+  const [patient, setPatient] = useState<PatientDetails>({
+    name: "",
+    age: "",
+    language: "Hindi",
+    phone: "",
+  });
+
+  const [parsed, setParsed] = useState<ParsedPrescription | null>(null);
+  const [cards, setCards] = useState<CardState[]>([]);
+  const [status, setStatus] = useState<"idle" | "parsing" | "parsed" | "approving" | "done">("idle");
+  const [notice, setNotice] = useState<{ kind: "info" | "warn" | "error" | "success"; text: string } | null>(null);
+  const [manualTranscript, setManualTranscript] = useState("");
+  const [showPrint, setShowPrint] = useState(false);
+  const [expandedCard, setExpandedCard] = useState<number | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  const wisprEnabled = capabilities?.wispr ?? false;
+
+  /** Handles the end of a capture: parse the transcript. */
+  const handleComplete = useCallback(async (transcript: string) => {
+    setManualTranscript(transcript);
+    setStatus("parsing");
+    setNotice(null);
+
+    try {
+      const res = await fetch("/api/parse-rx", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          transcript,
+          patient_name: patient.name,
+          age: patient.age,
+          language: patient.language,
+          phone: patient.phone,
+        }),
+      });
+
+      if (!res.ok) {
+        const detail = (await res.json().catch(() => ({}))) as { detail?: string };
+        setStatus("idle");
+        setNotice({ kind: "error", text: detail.detail ?? "Could not parse that dictation." });
+        return;
+      }
+
+      const data = (await res.json()) as { prescription: ParsedPrescription };
+      const result = data.prescription;
+
+      setParsed(result);
+      setCards(
+        result.medicines.map((m) => ({
+          brand_name: m.brand_name,
+          generic_name: m.generic_name,
+          strength: m.strength,
+          timing_grid: m.timing_grid,
+          food_rule: m.food_rule,
+          duration_days: m.duration_days,
+          schedule_class: m.schedule_class,
+        })),
+      );
+      setStatus("parsed");
+
+      if (result.fell_back && result.warnings?.length) {
+        setNotice({ kind: "warn", text: result.warnings[0] });
+      }
+    } catch {
+      setStatus("idle");
+      setNotice({ kind: "error", text: "Network error while parsing. Is the server running?" });
+    }
+  }, [patient.name, patient.age, patient.language, patient.phone]);
+
+  /** Handles a capture that was too short or produced nothing. */
+  const handleTooShort = useCallback(() => {
+    setStatus("idle");
+    setNotice({ kind: "error", text: UNCLEAR_MESSAGE });
+  }, []);
+
+  const dictation = useVoiceDictation({
+    wisprEnabled,
+    lang: "en-IN",
+    onComplete: handleComplete,
+    onTooShort: handleTooShort,
+    minDurationMs: 1500,
+  });
+
+  /** Draws the live waveform on the canvas while recording. */
+  useEffect(() => {
+    if (!dictation.isRecording) {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (canvas && ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    const draw = () => {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (canvas && ctx) {
+        const amplitude = dictation.readWaveform();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#0F766E";
+
+        const bars = 40;
+        const barWidth = canvas.width / bars;
+        for (let i = 0; i < bars; i++) {
+          // A simple decaying wave so the bar looks alive even when the
+          // analyser has no real data (e.g. Wispr streaming).
+          const t = Date.now() / 200 + i * 0.6;
+          const synthetic = (Math.sin(t) + 1) / 2;
+          const height = Math.max(3, (0.25 + amplitude * 0.75) * synthetic * canvas.height * 0.85);
+          const x = i * barWidth + barWidth * 0.2;
+          const y = (canvas.height - height) / 2;
+          ctx.fillRect(x, y, barWidth * 0.6, height);
+        }
+      }
+      rafRef.current = requestAnimationFrame(draw);
+    };
+
+    rafRef.current = requestAnimationFrame(draw);
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, [dictation]);
+
+  /** Loads a demo preset: fills the form and parses the transcript. */
+  const loadPreset = useCallback(
+    async (preset: (typeof PRESETS)[number]) => {
+      setPatient((p) => ({
+        name: p.name || "Ramesh Kumar",
+        age: p.age || "42",
+        language: p.language,
+        phone: p.phone || "9876543210",
+      }));
+      setManualTranscript(preset.transcript);
+      await handleComplete(preset.transcript);
+    },
+    [handleComplete],
+  );
+
+  /** Parses the manually edited transcript. */
+  const parseManual = useCallback(async () => {
+    const text = manualTranscript.trim();
+    if (!text) {
+      setNotice({ kind: "error", text: UNCLEAR_MESSAGE });
+      return;
+    }
+    await handleComplete(text);
+  }, [manualTranscript, handleComplete]);
+
+  /** Updates one field of a prescription card. */
+  const updateCard = useCallback((index: number, patch: Partial<CardState>) => {
+    setCards((prev) =>
+      prev.map((card, i) => (i === index ? { ...card, ...patch } : card)),
+    );
+  }, []);
+
+  /** Toggles one slot of the morning/afternoon/night grid. */
+  const toggleSlot = useCallback((index: number, slot: number) => {
+    setCards((prev) =>
+      prev.map((card, i) => {
+        if (i !== index) return card;
+        const grid: Medicine["timing_grid"] = [...card.timing_grid] as Medicine["timing_grid"];
+        grid[slot] = grid[slot] ? 0 : 1;
+        return { ...card, timing_grid: grid };
+      }),
+    );
+  }, []);
+
+  /** Applies a replacement chip to an unverified card. */
+  const applyAlternative = useCallback(
+    (index: number, alternative: Medicine["alternatives"][number]) => {
+      setCards((prev) =>
+        prev.map((card, i) =>
+          i === index
+            ? {
+                ...card,
+                brand_name: alternative.brand_name,
+                generic_name: alternative.generic_name,
+                strength: alternative.strength,
+                schedule_class: alternative.schedule_class,
+              }
+            : card,
+        ),
+      );
+      // Mark the row as confirmed in the parsed result too.
+      setParsed((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          medicines: prev.medicines.map((m, i) =>
+            i === index
+              ? {
+                  ...m,
+                  brand_name: alternative.brand_name,
+                  generic_name: alternative.generic_name,
+                  strength: alternative.strength,
+                  schedule_class: alternative.schedule_class,
+                  needs_verification: false,
+                  match_score: alternative.score,
+                }
+              : m,
+          ),
+        };
+      });
+    },
+    [],
+  );
+
+  /** True when any card still needs verification. */
+  const hasUnverified = useMemo(() => {
+    if (!parsed) return false;
+    return parsed.medicines.some((m, i) => m.needs_verification && i < cards.length);
+  }, [parsed, cards.length]);
+
+  /** True when any card is a Schedule X drug. */
+  const hasScheduleX = useMemo(() => cards.some((c) => c.schedule_class === "Schedule X"), [cards]);
+
+  /** Approves + sends the prescription. */
+  const approve = useCallback(async () => {
+    if (!parsed || hasUnverified) return;
+    setStatus("approving");
+    setNotice(null);
+
+    const medicines: Medicine[] = cards.map((card, i) => {
+      const source = parsed.medicines[i];
+      return {
+        ...source,
+        brand_name: card.brand_name,
+        generic_name: card.generic_name,
+        strength: card.strength,
+        timing_grid: card.timing_grid,
+        food_rule: card.food_rule,
+        duration_days: card.duration_days,
+        schedule_class: card.schedule_class,
+        needs_verification: false,
+        alternatives: [],
+      };
+    });
+
+    try {
+      const res = await fetch("/api/prescriptions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          patient_name: patient.name,
+          age: patient.age,
+          language: patient.language,
+          phone: patient.phone,
+          diagnosis: parsed.diagnosis,
+          medicines,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        prescription?: Prescription;
+        error?: string;
+        detail?: string;
+      };
+
+      if (!res.ok || !data.prescription) {
+        setStatus("parsed");
+        setNotice({
+          kind: "error",
+          text: data.detail ?? data.error ?? "Could not save the prescription.",
+        });
+        return;
+      }
+
+      setStatus("done");
+      setNotice({
+        kind: "success",
+        text: `Rx #${data.prescription.rx_id} sent to ${data.prescription.patient_name} on WhatsApp`,
+      });
+      onApproved(data.prescription);
+    } catch {
+      setStatus("parsed");
+      setNotice({ kind: "error", text: "Network error while saving the prescription." });
+    }
+  }, [parsed, cards, hasUnverified, patient, onApproved]);
+
+  const canApprove =
+    parsed !== null && cards.length > 0 && !hasUnverified && status !== "approving";
+
+  /* ------------------------------------------------------------------ */
+  /* Render                                                             */
+  /* ------------------------------------------------------------------ */
+
+  return (
+    <section className="flex h-full flex-col gap-4" aria-label="Doctor Workspace">
+      {/* Capability notices */}
+      {capabilities && !capabilities.wispr && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          Wispr key not set — using local fallback (browser speech recognition).
+        </p>
+      )}
+      {capabilities && !capabilities.anthropic && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          Anthropic key not set — using local fallback (deterministic parser).
+        </p>
+      )}
+      {dictation.error && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          {dictation.error}
+        </p>
+      )}
+
+      {/* Step 1 — patient details */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-card">
+        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-clinical-700">
+          Step 1 · Patient &amp; capture
+        </h2>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="col-span-2 block">
+            <span className="mb-1 block text-xs font-medium text-slate-600">Patient Name</span>
+            <input
+              className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
+              value={patient.name}
+              onChange={(e) => setPatient((p) => ({ ...p, name: e.target.value }))}
+              placeholder="Ramesh Kumar"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-slate-600">Age</span>
+            <input
+              className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
+              value={patient.age}
+              inputMode="numeric"
+              onChange={(e) => setPatient((p) => ({ ...p, age: e.target.value }))}
+              placeholder="42"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-slate-600">
+              Preferred Language
+            </span>
+            <select
+              className="touch-target w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
+              value={patient.language}
+              onChange={(e) =>
+                setPatient((p) => ({ ...p, language: e.target.value as PatientLanguage }))
+              }
+            >
+              {PATIENT_LANGUAGES.map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="col-span-2 block">
+            <span className="mb-1 block text-xs font-medium text-slate-600">WhatsApp Number</span>
+            <input
+              className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
+              value={patient.phone}
+              inputMode="numeric"
+              maxLength={10}
+              onChange={(e) =>
+                setPatient((p) => ({ ...p, phone: e.target.value.replace(/\D/g, "").slice(0, 10) }))
+              }
+              placeholder="9876543210"
+            />
+          </label>
+        </div>
+
+        {/* Hold-to-dictate button */}
+        <div className="mt-4">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              void dictation.start();
+            }}
+            onPointerUp={() => void dictation.stop()}
+            onPointerLeave={() => void dictation.stop()}
+            onPointerCancel={() => void dictation.stop()}
+            onContextMenu={(e) => e.preventDefault()}
+            aria-pressed={dictation.isRecording}
+            className={`touch-target w-full rounded-2xl px-4 py-5 text-center text-base font-semibold transition ${
+              dictation.isRecording
+                ? "mic-pulse bg-clinical-700 text-white"
+                : "bg-clinical-600 text-white hover:bg-clinical-700 active:bg-clinical-800"
+            }`}
+          >
+            {dictation.isRecording ? "Recording… release to parse" : "Hold to Dictate Rx"}
+          </button>
+
+          {dictation.isRecording && (
+            <div className="mt-3 rounded-lg border border-clinical-100 bg-clinical-50 p-3">
+              <canvas
+                ref={canvasRef}
+                width={480}
+                height={64}
+                className="h-16 w-full"
+                aria-label="Live waveform"
+              />
+              <p className="mt-1 text-xs text-clinical-800">
+                {(dictation.durationMs / 1000).toFixed(1)}s
+                {dictation.wisprActive ? " · Wispr streaming" : ""}
+              </p>
+              {dictation.transcript && (
+                <p className="mt-2 max-h-24 overflow-y-auto text-sm text-slate-700 scroll-thin">
+                  {dictation.transcript}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Transcript fallback box */}
+        <div className="mt-4">
+          <label className="mb-1 block text-xs font-medium text-slate-600">
+            Transcript {dictation.unsupported ? "(speech unsupported — type below)" : "(editable)"}
+          </label>
+          <textarea
+            className={`w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 ${
+              dictation.unsupported || dictation.permissionDenied
+                ? "min-h-28 border-amber-300 bg-amber-50/50 focus:border-amber-500 focus:ring-amber-100"
+                : "min-h-20 border-slate-300 focus:border-clinical-600 focus:ring-clinical-100"
+            }`}
+            value={manualTranscript}
+            onChange={(e) => setManualTranscript(e.target.value)}
+            placeholder="e.g. Ramesh ji, viral fever hai. Dolo 650 subah-shaam…"
+          />
+          <button
+            type="button"
+            onClick={() => void parseManual()}
+            disabled={status === "parsing"}
+            className="touch-target mt-2 w-full rounded-lg border border-clinical-600 bg-white px-4 py-2 text-sm font-semibold text-clinical-700 hover:bg-clinical-50 disabled:opacity-50"
+          >
+            {status === "parsing" ? "Parsing…" : "Parse transcript"}
+          </button>
+        </div>
+
+        {/* Demo presets */}
+        <div className="mt-4">
+          <p className="mb-2 text-xs font-medium text-slate-600">Demo presets</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => void loadPreset(preset)}
+                className="touch-target rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs hover:border-clinical-400 hover:bg-clinical-50"
+              >
+                <span className="block font-semibold text-clinical-800">{preset.label}</span>
+                <span className="block text-slate-500">{preset.hint}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Notice banner */}
+      {notice && (
+        <div
+          role="status"
+          className={`rounded-xl px-4 py-3 text-sm font-medium ${
+            notice.kind === "success"
+              ? "border border-green-300 bg-green-50 text-green-800"
+              : notice.kind === "error"
+                ? "border border-red-300 bg-red-50 text-red-800"
+                : notice.kind === "warn"
+                  ? "border border-amber-300 bg-amber-50 text-amber-800"
+                  : "border border-slate-200 bg-white text-slate-700"
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {/* Step 4 — prescription cards */}
+      {parsed && cards.length > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-card">
+          <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide text-clinical-700">
+            Step 4 · Confirm &amp; approve
+          </h2>
+          {parsed.diagnosis && (
+            <p className="mb-3 text-sm text-slate-700">
+              <span className="font-medium text-slate-500">Diagnosis:</span> {parsed.diagnosis}
+            </p>
+          )}
+
+          <div className="space-y-3">
+            {cards.map((card, index) => {
+              const source = parsed.medicines[index];
+              const unverified = source?.needs_verification;
+              const isX = card.schedule_class === "Schedule X";
+
+              return (
+                <article
+                  key={`${card.brand_name}-${index}`}
+                  className={`rounded-lg border p-3 ${
+                    unverified
+                      ? "border-amber-300 bg-amber-50"
+                      : isX
+                        ? "border-red-300 bg-red-50/40"
+                        : "border-slate-200 bg-slate-50"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-slate-900">
+                        {formatMedicineLabel({
+                          ...source,
+                          ...card,
+                        } as Medicine)}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {card.generic_name || "—"} {card.strength || ""}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap gap-1.5">
+                      {unverified && (
+                        <span className="rounded-full bg-amber-500 px-2 py-1 text-[11px] font-bold text-white">
+                          Verify Drug
+                        </span>
+                      )}
+                      {isX && (
+                        <span className="rounded-full bg-red-600 px-2 py-1 text-[11px] font-bold text-white">
+                          Schedule X
+                        </span>
+                      )}
+                      {!unverified && !isX && (
+                        <span className="rounded-full bg-clinical-100 px-2 py-1 text-[11px] font-bold text-clinical-800">
+                          Verified
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Timing grid */}
+                  <div className="mt-3">
+                    <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                      Morning · Afternoon · Night
+                    </p>
+                    <div className="flex items-center gap-2">
+                      {(["M", "A", "N"] as const).map((label, slot) => (
+                        <button
+                          key={label}
+                          type="button"
+                          aria-label={`Toggle ${label} dose`}
+                          aria-pressed={card.timing_grid[slot] === 1}
+                          onClick={() => toggleSlot(index, slot)}
+                          className={`touch-target w-11 rounded-lg border text-sm font-bold transition ${
+                            card.timing_grid[slot]
+                              ? "border-clinical-600 bg-clinical-600 text-white"
+                              : "border-slate-300 bg-white text-slate-400"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                      <span className="ml-1 rounded-md bg-slate-200 px-2 py-1 font-mono text-xs font-bold text-slate-700">
+                        {gridLabel(card.timing_grid)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Food + duration */}
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateCard(index, {
+                          food_rule: card.food_rule === "Before Food" ? "After Food" : "Before Food",
+                        })
+                      }
+                      className={`touch-target rounded-lg px-3 py-2 text-xs font-semibold ${
+                        card.food_rule === "Before Food"
+                          ? "bg-slate-800 text-white"
+                          : "bg-clinical-100 text-clinical-800"
+                      }`}
+                    >
+                      {card.food_rule}
+                    </button>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-600">
+                      Duration
+                      <input
+                        className="touch-target w-16 rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={card.duration_days}
+                        onChange={(e) =>
+                          updateCard(index, {
+                            duration_days: Math.max(1, Math.min(90, Number(e.target.value) || 1)),
+                          })
+                        }
+                      />
+                      days
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => setExpandedCard(expandedCard === index ? null : index)}
+                      className="touch-target ml-auto rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Edit
+                    </button>
+                  </div>
+
+                  {expandedCard === index && (
+                    <div className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2">
+                      <label className="block text-xs text-slate-600">
+                        Brand name
+                        <input
+                          className="touch-target mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                          value={card.brand_name}
+                          onChange={(e) => updateCard(index, { brand_name: e.target.value })}
+                        />
+                      </label>
+                      <label className="block text-xs text-slate-600">
+                        Generic name
+                        <input
+                          className="touch-target mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                          value={card.generic_name}
+                          onChange={(e) => updateCard(index, { generic_name: e.target.value })}
+                        />
+                      </label>
+                      <label className="block text-xs text-slate-600">
+                        Strength
+                        <input
+                          className="touch-target mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                          value={card.strength}
+                          onChange={(e) => updateCard(index, { strength: e.target.value })}
+                        />
+                      </label>
+                      <label className="block text-xs text-slate-600">
+                        Schedule class
+                        <select
+                          className="touch-target mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                          value={card.schedule_class}
+                          onChange={(e) =>
+                            updateCard(index, {
+                              schedule_class: e.target.value as Medicine["schedule_class"],
+                            })
+                          }
+                        >
+                          <option value="OTC">OTC</option>
+                          <option value="H">H</option>
+                          <option value="H1">H1</option>
+                          <option value="Schedule X">Schedule X</option>
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Amber replacement chips */}
+                  {unverified && source?.alternatives?.length ? (
+                    <div className="mt-3 rounded-lg border border-amber-300 bg-white p-2.5">
+                      <p className="mb-2 text-xs font-semibold text-amber-900">
+                        Did you mean one of these?
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {source.alternatives.map((alt) => (
+                          <button
+                            key={alt.brand_name}
+                            type="button"
+                            onClick={() => applyAlternative(index, alt)}
+                            className="touch-target rounded-full border border-amber-400 bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-200"
+                          >
+                            {alt.brand_name} · {alt.generic_name} {alt.strength}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+
+          {/* Schedule X banner */}
+          {hasScheduleX && (
+            <div className="mt-4 rounded-xl border border-red-400 bg-red-50 p-3">
+              <p className="text-sm font-bold text-red-800">
+                Schedule X Drug — Print slip and add physical wet signature
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowPrint((v) => !v)}
+                className="touch-target mt-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+              >
+                {showPrint ? "Hide print view" : "Print 58mm slip"}
+              </button>
+            </div>
+          )}
+
+          {/* Thermal print preview */}
+          {showPrint && hasScheduleX && (
+            <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100 p-3">
+              <div className="thermal-slip mx-auto rounded bg-white p-3">
+                <p className="text-center font-bold">SHARMA CLINIC</p>
+                <p className="text-center">Dr. A. Sharma, NMC #MH-48291</p>
+                <p className="mt-2 border-t border-dashed border-slate-400 pt-1">
+                  Rx: {patient.name || "-"} ({patient.age || "-"})
+                </p>
+                <p className="mt-1">Dt: {new Date().toLocaleDateString("en-IN")}</p>
+                {cards.map((card, i) => (
+                  <p key={i} className="mt-1">
+                    {i + 1}. {card.brand_name} {gridLabel(card.timing_grid)} ·{" "}
+                    {card.food_rule === "Before Food" ? "B/F" : "A/F"} · {card.duration_days}D
+                  </p>
+                ))}
+                <p className="mt-2 border-t border-dashed border-slate-400 pt-1">
+                  Schedule X — wet signature required
+                </p>
+                <div className="thermal-hide mt-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="rounded bg-slate-800 px-3 py-1 text-white"
+                  >
+                    Print
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Approve */}
+          <button
+            type="button"
+            onClick={() => void approve()}
+            disabled={!canApprove}
+            className="touch-target mt-4 w-full rounded-xl bg-clinical-600 px-4 py-3 text-sm font-bold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+          >
+            {status === "approving" ? "Sending…" : "Approve and Send"}
+          </button>
+          {hasUnverified && (
+            <p className="mt-2 text-center text-xs text-amber-700">
+              Confirm every amber medicine before approving.
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
