@@ -1,0 +1,28 @@
+services:
+  vanirx:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: vanirx:0.1.0
+    container_name: vanirx
+    ports:
+      - "3000:3000"
+    environment:
+      # Every one of these is OPTIONAL. The app boots and completes the full
+      # flow with none of them set — each keyed feature degrades to a local
+      # fallback and says so in the UI.
+      WISPR_API_KEY: "${WISPR_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      WHATSAPP_TOKEN: "${WHATSAPP_TOKEN:-}"
+      WHATSAPP_PHONE_ID: "${WHATSAPP_PHONE_ID:-}"
+      HMAC_SECRET: "${HMAC_SECRET:-}"
+      # Next.js standalone needs this to bind 0.0.0.0 inside the container.
+      HOSTNAME: "0.0.0.0"
+      PORT: "3000"
+    volumes:
+      # Persist the runtime prescription store across container restarts.
+      - vanirx_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  vanirx_data:
