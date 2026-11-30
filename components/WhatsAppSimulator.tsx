@@ -91,8 +91,8 @@ export function WhatsAppSimulator({ prescription, origin }: WhatsAppSimulatorPro
   )}`;
 
   return (
-    <div className="flex h-full flex-col gap-3">
-      <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-card">
+    <div className="flex flex-col gap-3">
+      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-card">
         <div className="mb-2 flex items-center justify-between">
           <p className="text-xs font-semibold uppercase tracking-wide text-clinical-700">
             Patient WhatsApp · {prescription.language}
@@ -107,8 +107,8 @@ export function WhatsAppSimulator({ prescription, origin }: WhatsAppSimulatorPro
       </div>
 
       {/* Chat bubble */}
-      <div className="rounded-xl border border-slate-200 bg-[#ECE5DD] p-3 shadow-card">
-        <div className="ml-auto max-w-[90%] rounded-2xl rounded-br-sm bg-[#DCF8C6] px-3 py-2 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-[#ECE5DD] p-3.5 shadow-card">
+        <div className="ml-auto max-w-[96%] rounded-2xl rounded-br-sm bg-[#DCF8C6] px-3.5 py-3 shadow-sm sm:max-w-[92%]">
           <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed text-slate-900">
             {prescription.message}
           </pre>
@@ -131,12 +131,12 @@ export function WhatsAppSimulator({ prescription, origin }: WhatsAppSimulatorPro
         </div>
 
         {/* The PDF attachment — sent right after the text message. */}
-        <div className="ml-auto mt-2 max-w-[90%]">
+        <div className="ml-auto mt-2 max-w-[96%] sm:max-w-[92%]">
           <a
             href={`/api/pdf/${prescription.rx_id}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-3 rounded-2xl rounded-br-sm border border-slate-200 bg-white p-3 shadow-sm hover:bg-slate-50"
+            className="flex items-center gap-3 rounded-2xl rounded-br-sm border border-slate-200 bg-white p-2.5 shadow-sm hover:bg-slate-50"
           >
             <span
               aria-hidden="true"
@@ -163,51 +163,57 @@ export function WhatsAppSimulator({ prescription, origin }: WhatsAppSimulatorPro
       </div>
 
       {/* Actions */}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={speak}
-          disabled={speaking}
-          className="touch-target flex-1 rounded-xl bg-clinical-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:opacity-60"
-        >
-          {speaking ? "🔊 Speaking…" : "🔊 Listen to Instructions"}
-        </button>
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-card">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={speak}
+            disabled={speaking}
+            className="touch-target rounded-xl bg-clinical-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:opacity-60"
+          >
+            {speaking ? "🔊 Speaking…" : "🔊 Listen to Instructions"}
+          </button>
 
-        <a
-          href={waLink}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="touch-target flex-1 rounded-xl bg-[#25D366] px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-[#1eb355]"
-        >
-          Open in WhatsApp
-        </a>
-      </div>
+          <a
+            href={waLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="touch-target flex items-center justify-center rounded-xl bg-[#25D366] px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-[#1eb355]"
+          >
+            Open in WhatsApp
+          </a>
 
-      <a
-        href={`/api/pdf/${prescription.rx_id}`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="touch-target flex items-center justify-center gap-2 rounded-xl border border-clinical-600 bg-white px-4 py-2.5 text-sm font-semibold text-clinical-700 hover:bg-clinical-50"
-      >
-        📄 Download Clinic Letterhead PDF
-      </a>
+          <a
+            href={`/api/pdf/${prescription.rx_id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="touch-target flex items-center justify-center gap-2 rounded-xl border border-clinical-600 bg-white px-4 py-2.5 text-sm font-semibold text-clinical-700 hover:bg-clinical-50 sm:col-span-2"
+          >
+            📄 Download Clinic Letterhead PDF
+          </a>
+        </div>
 
-      {prescription.delivery_mode === "simulator_and_deep_link" && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          WhatsApp token not set — using local fallback (simulator + wa.me deep link).
-        </p>
-      )}
-
-      <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-        <p className="mb-1 font-semibold text-slate-700">Pharmacist verification link</p>
-        <a
-          href={verifyUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="break-all text-clinical-700 underline"
-        >
-          {verifyUrl}
-        </a>
+        <div className="mt-3 border-t border-slate-100 pt-3">
+          {prescription.delivery_mode === "simulator_and_deep_link" && (
+            <details className="group mb-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+              <summary className="cursor-pointer font-semibold">
+                WhatsApp local fallback active <span className="font-normal text-amber-700">· details</span>
+              </summary>
+              <p className="mt-2 border-t border-amber-200 pt-2 text-amber-800">
+                WhatsApp token not set — using local fallback (simulator + wa.me deep link).
+              </p>
+            </details>
+          )}
+          <p className="mb-1 text-xs font-semibold text-slate-700">Pharmacist verification link</p>
+          <a
+            href={verifyUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block break-all text-xs leading-relaxed text-clinical-700 underline"
+          >
+            {verifyUrl}
+          </a>
+        </div>
       </div>
     </div>
   );

@@ -71,14 +71,14 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-7xl gap-4 p-4 lg:grid-cols-2">
+      <main className="mx-auto grid max-w-7xl items-start gap-4 p-4 sm:gap-5 lg:grid-cols-[minmax(0,1.02fr)_minmax(0,0.98fr)] lg:gap-6 lg:px-6 lg:py-6">
         {/* Left pane — Doctor Workspace */}
-        <div className="lg:sticky lg:top-[73px] lg:self-start">
+        <div className="min-w-0">
           <DoctorWorkspace capabilities={capabilities} onApproved={setPrescription} />
         </div>
 
         {/* Right pane — patient + pharmacist views */}
-        <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3">
           <div
             role="tablist"
             aria-label="Delivery views"
@@ -102,7 +102,7 @@ export default function HomePage() {
             ))}
           </div>
 
-          <div className="min-h-[400px]">
+          <div className="min-h-[360px]">
             {tab === "whatsapp" ? (
               <WhatsAppSimulator prescription={prescription} origin={origin} />
             ) : (

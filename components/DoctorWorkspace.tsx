@@ -17,7 +17,7 @@ import { PATIENT_LANGUAGES } from "@/lib/types";
 /**
  * Doctor Workspace — the left pane of the app.
  *
- * Owns the whole 5-step flow: capture -> clean -> extract -> confirm -> send.
+ * Owns the four-stage flow: capture -> extract -> confirm -> send.
  */
 
 /** Props for {@link DoctorWorkspace}. */
@@ -93,6 +93,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
   const [manualTranscript, setManualTranscript] = useState("");
   const [showPrint, setShowPrint] = useState(false);
   const [expandedCard, setExpandedCard] = useState<number | null>(null);
+  const [activeStep, setActiveStep] = useState<"capture" | "parse" | "confirm" | "send">("capture");
 
   /**
    * The language the doctor dictates in.
@@ -397,41 +398,65 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
     // A card with no brand name cannot be dispensed.
     cards.every((c) => c.brand_name.trim().length > 0);
 
+  useEffect(() => {
+    if (status === "parsing") setActiveStep("parse");
+    if (status === "done") setActiveStep("send");
+  }, [status]);
+
   /* ------------------------------------------------------------------ */
   /* Render                                                             */
   /* ------------------------------------------------------------------ */
 
   /** The 4 stages of the flow, for the progress strip. */
   const stages = [
-    { id: "capture", label: "Capture", done: status !== "idle" },
-    { id: "parse", label: "Extract", done: status === "parsed" || status === "approving" || status === "done" },
-    { id: "confirm", label: "Confirm", done: status === "done" },
-    { id: "send", label: "Send", done: status === "done" },
+    {
+      id: "capture",
+      label: "Capture",
+      done: manualTranscript.trim().length > 0 || status !== "idle",
+      available: true,
+    },
+    {
+      id: "parse",
+      label: "Extract",
+      done: parsed !== null,
+      available: manualTranscript.trim().length > 0 || status !== "idle",
+    },
+    { id: "confirm", label: "Confirm", done: status === "done", available: parsed !== null },
+    { id: "send", label: "Send", done: false, available: status === "done" },
   ] as const;
 
   return (
-    <section className="flex h-full flex-col gap-4" aria-label="Doctor Workspace">
+    <section className="flex flex-col gap-3" aria-label="Doctor Workspace">
       {/* Progress strip */}
-      <ol className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-card">
+      <ol className="flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3 py-3 shadow-card">
         {stages.map((stage, i) => (
           <li key={stage.id} className="flex flex-1 items-center gap-1">
-            <span
-              aria-current={stage.done ? "step" : undefined}
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                stage.done
-                  ? "bg-clinical-600 text-white"
-                  : "bg-slate-100 text-slate-400"
+            <button
+              type="button"
+              onClick={() => setActiveStep(stage.id)}
+              disabled={!stage.available}
+              aria-current={activeStep === stage.id ? "step" : undefined}
+              className={`flex min-w-0 items-center gap-1.5 rounded-lg px-1 py-1 text-left transition disabled:cursor-not-allowed ${
+                activeStep === stage.id
+                  ? "text-clinical-800"
+                  : stage.done
+                    ? "text-slate-600 hover:bg-slate-50"
+                    : "text-slate-400"
               }`}
             >
-              {stage.done ? "✓" : i + 1}
-            </span>
-            <span
-              className={`truncate text-[11px] font-medium ${
-                stage.done ? "text-clinical-800" : "text-slate-400"
-              }`}
-            >
-              {stage.label}
-            </span>
+              <span
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                  activeStep === stage.id
+                    ? "bg-clinical-700 text-white ring-4 ring-clinical-50"
+                    : stage.done
+                      ? "bg-clinical-100 text-clinical-800"
+                      : "bg-slate-100 text-slate-400"
+                }`}
+              >
+                {stage.done && activeStep !== stage.id ? "✓" : i + 1}
+              </span>
+              <span className="truncate text-[11px] font-semibold">{stage.label}</span>
+            </button>
             {i < stages.length - 1 && (
               <span
                 aria-hidden="true"
@@ -443,15 +468,22 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
       </ol>
 
       {/* Capability notices */}
-      {capabilities && !capabilities.wispr && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          Wispr key not set — using local fallback (browser speech recognition).
-        </p>
-      )}
-      {capabilities && !capabilities.anthropic && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          Anthropic key not set — using local fallback (deterministic parser).
-        </p>
+      {capabilities && (!capabilities.wispr || !capabilities.anthropic) && (
+        <details className="group rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-semibold marker:content-none">
+            <span>Local fallbacks active</span>
+            <span className="text-[11px] font-medium text-amber-700 group-open:hidden">Details +</span>
+            <span className="hidden text-[11px] font-medium text-amber-700 group-open:inline">Hide −</span>
+          </summary>
+          <div className="mt-2 space-y-1 border-t border-amber-200 pt-2 text-amber-800">
+            {!capabilities.wispr && (
+              <p>Wispr key not set — using local fallback (browser speech recognition).</p>
+            )}
+            {!capabilities.anthropic && (
+              <p>Anthropic key not set — using local fallback (deterministic parser).</p>
+            )}
+          </div>
+        </details>
       )}
       {dictation.error && (
         <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -460,13 +492,19 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
       )}
 
       {/* Step 1 — patient details */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-card">
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-clinical-700">
-          Step 1 · Patient &amp; capture
-        </h2>
+      {activeStep === "capture" && (
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card sm:p-5">
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-clinical-700">Step 1 of 4</p>
+            <h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-900">Patient &amp; capture</h2>
+            <p className="mt-1 text-xs text-slate-500">Enter patient details, then dictate or type the prescription.</p>
+          </div>
+          <span className="rounded-full bg-clinical-50 px-2.5 py-1 text-[11px] font-semibold text-clinical-700">Capture</span>
+        </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <label className="col-span-2 block">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
+          <label className="block">
             <span className="mb-1 block text-xs font-medium text-slate-600">Patient Name</span>
             <input
               className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
@@ -506,7 +544,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
             </select>
           </label>
 
-          <label className="col-span-2 block">
+          <label className="block">
             <span className="mb-1 block text-xs font-medium text-slate-600">WhatsApp Number</span>
             <input
               className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
@@ -522,7 +560,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
         </div>
 
         {/* Dictation language — the mic only hears the selected language */}
-        <div className="mt-4">
+        <div className="mt-4 border-t border-slate-100 pt-4">
           <label className="mb-1 block text-xs font-medium text-slate-600">
             Dictation language
             <span className="ml-1 font-normal text-slate-400">
@@ -548,7 +586,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
         </div>
 
         {/* Hold-to-dictate button */}
-        <div className="mt-4">
+        <div className="mt-4 rounded-xl bg-slate-50 p-3">
           <button
             type="button"
             onPointerDown={(e) => {
@@ -633,23 +671,103 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
         </div>
 
         {/* Demo presets */}
-        <div className="mt-4">
-          <p className="mb-2 text-xs font-medium text-slate-600">Demo presets</p>
-          <div className="grid gap-2 sm:grid-cols-2">
+        <details className="group mt-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+          <summary className="cursor-pointer text-xs font-semibold text-slate-700">Demo presets <span className="font-normal text-slate-400">· optional</span></summary>
+          <div className="mt-2 grid gap-2 border-t border-slate-200 pt-2 sm:grid-cols-2">
             {PRESETS.map((preset) => (
               <button
                 key={preset.label}
                 type="button"
                 onClick={() => void loadPreset(preset)}
-                className="touch-target rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs hover:border-clinical-400 hover:bg-clinical-50"
+                className="touch-target rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs hover:border-clinical-400 hover:bg-clinical-50"
               >
                 <span className="block font-semibold text-clinical-800">{preset.label}</span>
                 <span className="block text-slate-500">{preset.hint}</span>
               </button>
             ))}
           </div>
+        </details>
+
+        <div className="mt-4 flex justify-end border-t border-slate-100 pt-4">
+          <button
+            type="button"
+            onClick={() => setActiveStep("parse")}
+            disabled={!manualTranscript.trim()}
+            className="touch-target rounded-xl bg-clinical-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+          >
+            Continue to Extract <span aria-hidden="true">→</span>
+          </button>
         </div>
       </div>
+      )}
+
+      {activeStep === "parse" && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card sm:p-5">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-clinical-700">Step 2 of 4</p>
+              <h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-900">Extract prescription</h2>
+              <p className="mt-1 text-xs text-slate-500">Review the transcript and structure the medicines before confirming.</p>
+            </div>
+            <span className="rounded-full bg-clinical-50 px-2.5 py-1 text-[11px] font-semibold text-clinical-700">Extract</span>
+          </div>
+          {status === "parsing" ? (
+            <div role="status" className="rounded-xl border border-clinical-100 bg-clinical-50 p-4 text-sm text-clinical-800">
+              Extracting medicines from the transcript…
+            </div>
+          ) : parsed ? (
+            <div className="space-y-3 rounded-xl border border-clinical-100 bg-clinical-50/70 p-4">
+              <p className="text-sm font-semibold text-clinical-900">Extraction complete</p>
+              {parsed.diagnosis && <p className="text-sm text-slate-700">Diagnosis: {parsed.diagnosis}</p>}
+              {parsed.medicines.length > 0 ? (
+                <ul className="space-y-2">
+                  {parsed.medicines.map((medicine, index) => (
+                    <li key={`${medicine.brand_name}-${index}`} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-sm">
+                      <span className="font-medium text-slate-800">{medicine.brand_name} {medicine.strength}</span>
+                      <span className="text-xs text-slate-500">{medicine.dosage || "Review dosage"}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-amber-800">No medicine was extracted. Return to Capture to edit the transcript.</p>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-600">
+              <p>Review the transcript from Capture, then parse it to extract the medicines.</p>
+              {manualTranscript.trim() && (
+                <p className="mt-3 rounded-lg bg-white p-3 text-xs leading-relaxed text-slate-700">
+                  {manualTranscript}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={() => setActiveStep("capture")}
+              className="touch-target rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <span aria-hidden="true">←</span> Capture
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (parsed && status !== "parsing") {
+                  setActiveStep("confirm");
+                } else {
+                  void parseManual();
+                }
+              }}
+              disabled={status === "parsing" || (!parsed && !manualTranscript.trim())}
+              className="touch-target rounded-xl bg-clinical-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              {status === "parsing" ? "Extracting…" : parsed ? "Continue to Confirm" : "Parse transcript"}
+              <span aria-hidden="true"> →</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Notice banner */}
       {notice && (
@@ -670,10 +788,11 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
       )}
 
       {/* Step 4 — prescription cards */}
-      {parsed && cards.length > 0 && (
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-card">
-          <h2 className="mb-1 text-xs font-semibold uppercase tracking-wide text-clinical-700">
-            Step 4 · Confirm &amp; approve
+      {activeStep === "confirm" && parsed && cards.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card sm:p-5">
+          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-clinical-700">Step 3 of 4</p>
+          <h2 className="mb-1 mt-1 text-lg font-semibold tracking-tight text-slate-900">
+            Confirm prescription
           </h2>
           {parsed.diagnosis && (
             <p className="mb-3 text-sm text-slate-700">
@@ -987,6 +1106,37 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
               Confirm every amber medicine before approving.
             </p>
           )}
+          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={() => setActiveStep("parse")}
+              className="touch-target rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <span aria-hidden="true">←</span> Extract
+            </button>
+            <span className="text-right text-xs text-slate-500">
+              Approve and send using the button above
+            </span>
+          </div>
+        </div>
+      )}
+
+      {activeStep === "send" && status === "done" && (
+        <div className="rounded-2xl border border-clinical-100 bg-white p-5 shadow-card">
+          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-clinical-700">Step 4 of 4</p>
+          <h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-900">Prescription sent</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            The prescription is ready in the Patient WhatsApp preview. Use the preview actions to listen, open WhatsApp, or download the clinic PDF.
+          </p>
+          <div className="mt-4 border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={() => setActiveStep("confirm")}
+              className="touch-target rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <span aria-hidden="true">←</span> Back to Confirm
+            </button>
+          </div>
         </div>
       )}
     </section>
