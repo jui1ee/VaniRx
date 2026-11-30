@@ -49,6 +49,7 @@ const DEVANAGARI: Record<string, string> = {
   "\u0905": "a", "\u0906": "aa", "\u0907": "i", "\u0908": "ee",
   "\u0909": "u", "\u090A": "oo", "\u090B": "ri", "\u090C": "e",
   "\u090D": "ai", "\u090E": "o", "\u090F": "au",
+  "\u0914": "au",
   // Dependent matras.
   "\u093E": "a", "\u093F": "i", "\u0940": "ee", "\u0941": "u",
   "\u0942": "oo", "\u0943": "ri", "\u0947": "e", "\u0948": "ai",

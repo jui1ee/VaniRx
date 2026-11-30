@@ -58,6 +58,27 @@ export const PRESETS: { label: string; hint: string; transcript: string }[] = [
 /** The exact copy shown when the capture is too short or empty. */
 export const UNCLEAR_MESSAGE = "Audio unclear — hold mic closer and repeat medicine names.";
 
+/** An expandable, keyboard-accessible hint for fields and actions. */
+function InfoTip({ label, text }: { label: string; text: string }) {
+  return (
+    <details className="group relative inline-flex shrink-0 align-middle">
+      <summary
+        aria-label={`Information: ${label}`}
+        title={label}
+        className="flex h-5 w-5 cursor-help list-none items-center justify-center rounded-full border border-slate-300 text-[11px] font-bold leading-none text-slate-500 hover:border-clinical-500 hover:text-clinical-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-clinical-600 [&::-webkit-details-marker]:hidden"
+      >
+        <span aria-hidden="true">i</span>
+      </summary>
+      <span
+        role="note"
+        className="absolute right-0 top-full z-50 mt-2 w-56 rounded-lg border border-slate-200 bg-white p-3 text-left text-xs font-normal leading-relaxed text-slate-700 shadow-lg"
+      >
+        {text}
+      </span>
+    </details>
+  );
+}
+
 /** Patient details captured in Step 1. */
 interface PatientDetails {
   name: string;
@@ -161,6 +182,15 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
     }
   }, [patient.name, patient.age, patient.language, patient.phone]);
 
+  /** Keeps the doctor on Capture so they can review the transcript before parsing. */
+  const handleRecordingComplete = useCallback((transcript: string) => {
+    setManualTranscript(transcript);
+    setParsed(null);
+    setCards([]);
+    setStatus("idle");
+    setNotice(null);
+  }, []);
+
   /** Handles a capture that was too short or produced nothing. */
   const handleTooShort = useCallback(() => {
     setStatus("idle");
@@ -171,7 +201,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
     wisprEnabled,
     lang: dictationLang,
     wisprLanguage: dictationLang,
-    onComplete: handleComplete,
+    onComplete: handleRecordingComplete,
     onTooShort: handleTooShort,
     minDurationMs: 1500,
   });
@@ -252,6 +282,22 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
       prev.map((card, i) => (i === index ? { ...card, ...patch } : card)),
     );
   }, []);
+
+  /** Edited brand text must be re-confirmed from a suggestion. */
+  const editMedicineBrand = useCallback((index: number, brandName: string) => {
+    updateCard(index, { brand_name: brandName });
+    setParsed((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        medicines: prev.medicines.map((medicine, i) =>
+          i === index
+            ? { ...medicine, brand_name: brandName, needs_verification: true, alternatives: [] }
+            : medicine,
+        ),
+      };
+    });
+  }, [updateCard]);
 
   /** Toggles one slot of the morning/afternoon/night grid. */
   const toggleSlot = useCallback((index: number, slot: number) => {
@@ -398,6 +444,8 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
     // A card with no brand name cannot be dispensed.
     cards.every((c) => c.brand_name.trim().length > 0);
 
+  const canContinueToConfirm = parsed !== null && cards.length > 0;
+
   useEffect(() => {
     if (status === "parsing") setActiveStep("parse");
     if (status === "done") setActiveStep("send");
@@ -417,12 +465,17 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
     },
     {
       id: "parse",
-      label: "Extract",
-      done: parsed !== null,
+      label: "Extract & Confirm",
+      done: canContinueToConfirm,
       available: manualTranscript.trim().length > 0 || status !== "idle",
     },
-    { id: "confirm", label: "Confirm", done: status === "done", available: parsed !== null },
-    { id: "send", label: "Send", done: false, available: status === "done" },
+    {
+      id: "confirm",
+      label: "Confirm Rx",
+      done: status === "done",
+      available: canContinueToConfirm,
+    },
+    { id: "send", label: "Send", done: status === "done", available: status === "done" },
   ] as const;
 
   return (
@@ -504,32 +557,42 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
         </div>
 
         <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-slate-600">Patient Name</span>
+          <div>
+            <div className="mb-1 flex items-center gap-1">
+              <label htmlFor="patient-name" className="text-xs font-medium text-slate-600">Patient Name</label>
+              <InfoTip label="Patient name" text="The name is included in the prescription and patient message." />
+            </div>
             <input
+              id="patient-name"
               className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
               value={patient.name}
               onChange={(e) => setPatient((p) => ({ ...p, name: e.target.value }))}
               placeholder="Ramesh Kumar"
             />
-          </label>
+          </div>
 
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-slate-600">Age</span>
+          <div>
+            <div className="mb-1 flex items-center gap-1">
+              <label htmlFor="patient-age" className="text-xs font-medium text-slate-600">Age</label>
+              <InfoTip label="Patient age" text="Enter the patient's age in years." />
+            </div>
             <input
+              id="patient-age"
               className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
               value={patient.age}
               inputMode="numeric"
               onChange={(e) => setPatient((p) => ({ ...p, age: e.target.value }))}
               placeholder="42"
             />
-          </label>
+          </div>
 
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-slate-600">
-              Preferred Language
-            </span>
+          <div>
+            <div className="mb-1 flex items-center gap-1">
+              <label htmlFor="patient-language" className="text-xs font-medium text-slate-600">Preferred Language</label>
+              <InfoTip label="Patient language" text="Chooses the language used for the patient's medicine instructions. It does not change the microphone language." />
+            </div>
             <select
+              id="patient-language"
               className="touch-target w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
               value={patient.language}
               onChange={(e) =>
@@ -542,11 +605,15 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
                 </option>
               ))}
             </select>
-          </label>
+          </div>
 
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-slate-600">WhatsApp Number</span>
+          <div>
+            <div className="mb-1 flex items-center gap-1">
+              <label htmlFor="patient-phone" className="text-xs font-medium text-slate-600">WhatsApp Number</label>
+              <InfoTip label="WhatsApp number" text="Enter the patient's 10-digit mobile number. It is used to prepare the WhatsApp delivery." />
+            </div>
             <input
+              id="patient-phone"
               className="touch-target w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
               value={patient.phone}
               inputMode="numeric"
@@ -556,17 +623,17 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
               }
               placeholder="9876543210"
             />
-          </label>
+          </div>
         </div>
 
         {/* Dictation language — the mic only hears the selected language */}
         <div className="mt-4 border-t border-slate-100 pt-4">
-          <label className="mb-1 block text-xs font-medium text-slate-600">
-            Dictation language
-            <span className="ml-1 font-normal text-slate-400">
-              (the mic recognises this language only)
-            </span>
+          <div className="mb-1 flex items-center gap-1">
+            <label htmlFor="dictation-language" className="text-xs font-medium text-slate-600">Dictation language</label>
+            <InfoTip label="Dictation language" text="This selects the spoken language the microphone should recognise. It is separate from the language used for patient instructions." />
+          </div>
             <select
+              id="dictation-language"
               className="touch-target mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
               value={dictationLang}
               onChange={(e) => {
@@ -582,11 +649,17 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
                 </option>
               ))}
             </select>
-          </label>
         </div>
 
         {/* Hold-to-dictate button */}
         <div className="mt-4 rounded-xl bg-slate-50 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">Dictate one medicine and its timing at a time</span>
+            <InfoTip
+              label="Dictation tips"
+              text="Say a medicine name and its time, then connect it to the next medicine with “and” (Hindi: “aur”; Marathi: “aani”). For example: “Dolo 650 in the morning and Pan-D in the afternoon and Cetirizine at night.” Check and correct the transcript below before parsing."
+            />
+          </div>
           <button
             type="button"
             onPointerDown={(e) => {
@@ -604,7 +677,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
                 : "bg-clinical-600 text-white hover:bg-clinical-700 active:bg-clinical-800"
             }`}
           >
-            {dictation.isRecording ? "Recording… release to parse" : "Hold to Dictate Rx"}
+            {dictation.isRecording ? "Recording… release to review transcript" : "Hold to Dictate Rx"}
           </button>
 
           {dictation.isRecording && (
@@ -632,19 +705,24 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
         {/* Transcript fallback box */}
         <div className="mt-4">
           <div className="mb-1 flex items-baseline justify-between gap-2">
-            <label className="block text-xs font-medium text-slate-600">
-              Transcript{" "}
-              {dictation.unsupported
-                ? "(speech unsupported — type below)"
-                : dictation.permissionDenied
-                  ? "(mic blocked — type below)"
-                  : "(editable)"}
-            </label>
-            <span className="text-[11px] text-slate-400">
-              ⌘/Ctrl + Enter to parse
-            </span>
+            <div className="flex items-center gap-1">
+              <label htmlFor="prescription-transcript" className="block text-xs font-medium text-slate-600">
+                Transcript{" "}
+                {dictation.unsupported
+                  ? "(speech unsupported — type below)"
+                  : dictation.permissionDenied
+                    ? "(mic blocked — type below)"
+                    : "(editable)"}
+              </label>
+              <InfoTip
+                label="Editable transcript"
+                text="Review the recognized text before parsing. Correct medicine names, add missing medicines, or fix their timing here."
+              />
+            </div>
+            <span className="text-[11px] text-slate-400">⌘/Ctrl + Enter to parse</span>
           </div>
           <textarea
+            id="prescription-transcript"
             className={`w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 ${
               dictation.unsupported || dictation.permissionDenied
                 ? "min-h-28 border-amber-300 bg-amber-50/50 focus:border-amber-500 focus:ring-amber-100"
@@ -688,16 +766,6 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
           </div>
         </details>
 
-        <div className="mt-4 flex justify-end border-t border-slate-100 pt-4">
-          <button
-            type="button"
-            onClick={() => setActiveStep("parse")}
-            disabled={!manualTranscript.trim()}
-            className="touch-target rounded-xl bg-clinical-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-          >
-            Continue to Extract <span aria-hidden="true">→</span>
-          </button>
-        </div>
       </div>
       )}
 
@@ -706,10 +774,10 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
           <div className="mb-4 flex items-start justify-between gap-3">
             <div>
               <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-clinical-700">Step 2 of 4</p>
-              <h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-900">Extract prescription</h2>
-              <p className="mt-1 text-xs text-slate-500">Review the transcript and structure the medicines before confirming.</p>
+              <h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-900">Extract and confirm medicines</h2>
+              <p className="mt-1 text-xs text-slate-500">Choose a suggested match for unclear medicine names, then continue to review the prescription.</p>
             </div>
-            <span className="rounded-full bg-clinical-50 px-2.5 py-1 text-[11px] font-semibold text-clinical-700">Extract</span>
+            <span className="rounded-full bg-clinical-50 px-2.5 py-1 text-[11px] font-semibold text-clinical-700">Extract &amp; Confirm</span>
           </div>
           {status === "parsing" ? (
             <div role="status" className="rounded-xl border border-clinical-100 bg-clinical-50 p-4 text-sm text-clinical-800">
@@ -717,14 +785,43 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
             </div>
           ) : parsed ? (
             <div className="space-y-3 rounded-xl border border-clinical-100 bg-clinical-50/70 p-4">
-              <p className="text-sm font-semibold text-clinical-900">Extraction complete</p>
+              <div className="flex items-center gap-1">
+                <p className="text-sm font-semibold text-clinical-900">Extraction complete</p>
+                <InfoTip
+                  label="Medicine matches"
+                  text="Green text means the medicine matched the formulary. For an amber match, choose the correct “Did you mean?” option here. Review dose and editable details in the next step before approving."
+                />
+              </div>
               {parsed.diagnosis && <p className="text-sm text-slate-700">Diagnosis: {parsed.diagnosis}</p>}
               {parsed.medicines.length > 0 ? (
                 <ul className="space-y-2">
                   {parsed.medicines.map((medicine, index) => (
-                    <li key={`${medicine.brand_name}-${index}`} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-sm">
-                      <span className="font-medium text-slate-800">{medicine.brand_name} {medicine.strength}</span>
-                      <span className="text-xs text-slate-500">{medicine.dosage || "Review dosage"}</span>
+                    <li key={`${medicine.brand_name}-${index}`} className="rounded-lg bg-white px-3 py-2 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-medium text-slate-800">{medicine.brand_name} {medicine.strength}</span>
+                        <span className="text-xs text-slate-500">{medicine.dosage || "Review dosage"}</span>
+                      </div>
+                      {medicine.needs_verification && medicine.alternatives.length > 0 ? (
+                        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5">
+                          <p className="mb-2 text-xs font-semibold text-amber-900">Did you mean one of these?</p>
+                          <div className="flex flex-wrap gap-2">
+                            {medicine.alternatives.map((alternative) => (
+                              <button
+                                key={alternative.brand_name}
+                                type="button"
+                                onClick={() => applyAlternative(index, alternative)}
+                                className="touch-target rounded-full border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                              >
+                                {alternative.brand_name} · {alternative.generic_name} {alternative.strength}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : medicine.needs_verification ? (
+                        <p className="mt-2 text-xs font-semibold text-amber-800">No close match found. You can edit the transcript or choose a brand suggestion in the next step.</p>
+                      ) : (
+                        <p className="mt-2 text-xs font-semibold text-clinical-700">Medicine match confirmed</p>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -750,21 +847,41 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
             >
               <span aria-hidden="true">←</span> Capture
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (parsed && status !== "parsing") {
-                  setActiveStep("confirm");
-                } else {
-                  void parseManual();
-                }
-              }}
-              disabled={status === "parsing" || (!parsed && !manualTranscript.trim())}
-              className="touch-target rounded-xl bg-clinical-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-            >
-              {status === "parsing" ? "Extracting…" : parsed ? "Continue to Confirm" : "Parse transcript"}
-              <span aria-hidden="true"> →</span>
-            </button>
+            {parsed && cards.length > 0 ? (
+              <div className="flex flex-col items-end gap-2">
+                {hasUnverified && (
+                  <p className="max-w-56 text-right text-xs text-amber-700">
+                    Resolve any remaining medicine matches in Confirm Rx before sending.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveStep("confirm")}
+                  disabled={!canContinueToConfirm}
+                  className="touch-target rounded-xl bg-clinical-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  Continue to Confirm Rx <span aria-hidden="true">→</span>
+                </button>
+              </div>
+            ) : parsed ? (
+              <button
+                type="button"
+                onClick={() => setActiveStep("capture")}
+                className="touch-target rounded-xl bg-clinical-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700"
+              >
+                Edit transcript <span aria-hidden="true">→</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void parseManual()}
+                disabled={status === "parsing" || !manualTranscript.trim()}
+                className="touch-target rounded-xl bg-clinical-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-clinical-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                {status === "parsing" ? "Extracting…" : "Parse transcript"}
+                <span aria-hidden="true"> →</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -787,13 +904,17 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
         </div>
       )}
 
-      {/* Step 4 — prescription cards */}
+      {/* Step 3 — prescription confirmation */}
       {activeStep === "confirm" && parsed && cards.length > 0 && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card sm:p-5">
+        <div id="medicine-review" className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card sm:p-5">
           <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-clinical-700">Step 3 of 4</p>
-          <h2 className="mb-1 mt-1 text-lg font-semibold tracking-tight text-slate-900">
-            Confirm prescription
-          </h2>
+          <div className="mb-1 mt-1 flex items-center gap-1">
+            <h2 className="text-lg font-semibold tracking-tight text-slate-900">Confirm prescription</h2>
+            <InfoTip
+              label="Review and edit medicines"
+              text="Tap M, A, or N to change dose times. The food button and duration are editable. Use Edit details to change the medicine name, generic, strength, or schedule class."
+            />
+          </div>
           {parsed.diagnosis && (
             <p className="mb-3 text-sm text-slate-700">
               <span className="font-medium text-slate-500">Diagnosis:</span> {parsed.diagnosis}
@@ -873,9 +994,15 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
 
                   {/* Timing grid */}
                   <div className="mt-3">
-                    <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                      Morning · Afternoon · Night
-                    </p>
+                    <div className="mb-1.5 flex items-center gap-1">
+                      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                        Morning · Afternoon · Night
+                      </p>
+                      <InfoTip
+                        label="Dose timing"
+                        text="Tap M for morning, A for afternoon, and N for night. Active slots are highlighted; the 1-0-1 code means morning and night."
+                      />
+                    </div>
                     <div className="flex items-center gap-2">
                       {(["M", "A", "N"] as const).map((label, slot) => (
                         <button
@@ -903,6 +1030,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      aria-label={`Food timing: ${card.food_rule}. Click to switch`}
                       onClick={() =>
                         updateCard(index, {
                           food_rule: card.food_rule === "Before Food" ? "After Food" : "Before Food",
@@ -916,10 +1044,15 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
                     >
                       {card.food_rule}
                     </button>
+                    <InfoTip
+                      label="Food timing"
+                      text="Click to switch between Before Food and After Food."
+                    />
 
-                    <label className="flex items-center gap-2 text-xs text-slate-600">
-                      Duration
+                    <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <label htmlFor={`duration-${index}`}>Duration</label>
                       <input
+                        id={`duration-${index}`}
                         className="touch-target w-16 rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                         type="number"
                         min={1}
@@ -932,32 +1065,66 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
                         }
                       />
                       days
-                    </label>
+                      <InfoTip
+                        label="Course duration"
+                        text="Change how many days this medicine should be taken."
+                      />
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setExpandedCard(expandedCard === index ? null : index)}
-                      className="touch-target ml-auto rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      Edit
-                    </button>
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={expandedCard === index}
+                        onClick={() => setExpandedCard(expandedCard === index ? null : index)}
+                        className="touch-target rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        {expandedCard === index ? "Done editing" : "Edit details"}
+                      </button>
+                      <InfoTip
+                        label="Editable medicine details"
+                        text="Open Edit details to change the brand name, generic name, strength, or schedule class. Brand-name suggestions appear as you type."
+                      />
+                    </div>
                   </div>
 
                   {expandedCard === index && (
                     <div className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2">
+                      <p className="text-xs text-slate-500 sm:col-span-2">
+                        These fields are editable. Pick a brand suggestion to fill its formulary details.
+                      </p>
                       {/* The type-ahead field keeps its own DOM node, so the
                           caret never jumps while the doctor types. */}
                       <MedicineNameInput
                         value={card.brand_name}
-                        onChange={(value) => updateCard(index, { brand_name: value })}
-                        onPick={(s) =>
+                        onChange={(value) => editMedicineBrand(index, value)}
+                        onPick={(s) => {
                           updateCard(index, {
                             brand_name: s.brand_name,
                             generic_name: s.generic_name,
                             strength: s.strength,
                             schedule_class: s.schedule_class,
-                          })
-                        }
+                          });
+                          setParsed((prev) => {
+                            if (!prev) return prev;
+                            return {
+                              ...prev,
+                              medicines: prev.medicines.map((medicine, i) =>
+                                i === index
+                                  ? {
+                                      ...medicine,
+                                      brand_name: s.brand_name,
+                                      generic_name: s.generic_name,
+                                      strength: s.strength,
+                                      schedule_class: s.schedule_class,
+                                      needs_verification: false,
+                                      match_score: s.score,
+                                      alternatives: [],
+                                    }
+                                  : medicine,
+                              ),
+                            };
+                          });
+                        }}
                         label="Brand name"
                       />
                       <label className="block text-xs text-slate-600">
@@ -996,26 +1163,6 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
                     </div>
                   )}
 
-                  {/* Amber replacement chips */}
-                  {unverified && source?.alternatives?.length ? (
-                    <div className="mt-3 rounded-lg border border-amber-300 bg-white p-2.5">
-                      <p className="mb-2 text-xs font-semibold text-amber-900">
-                        Did you mean one of these?
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {source.alternatives.map((alt) => (
-                          <button
-                            key={alt.brand_name}
-                            type="button"
-                            onClick={() => applyAlternative(index, alt)}
-                            className="touch-target rounded-full border border-amber-400 bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-200"
-                          >
-                            {alt.brand_name} · {alt.generic_name} {alt.strength}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
                 </article>
               );
             })}
@@ -1112,7 +1259,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
               onClick={() => setActiveStep("parse")}
               className="touch-target rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <span aria-hidden="true">←</span> Extract
+              <span aria-hidden="true">←</span> Medicines
             </button>
             <span className="text-right text-xs text-slate-500">
               Approve and send using the button above
@@ -1134,7 +1281,7 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
               onClick={() => setActiveStep("confirm")}
               className="touch-target rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <span aria-hidden="true">←</span> Back to Confirm
+              <span aria-hidden="true">←</span> Back to Confirm Rx
             </button>
           </div>
         </div>

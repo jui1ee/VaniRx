@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 
+import { normalizeBrand } from "@/lib/formulary";
 import { allBrands } from "@/lib/formulary.data";
 import { parsePrescription, sanitizeTranscript, validateAndGroundClaudeOutput } from "@/lib/parser";
+import { phoneticSkeleton } from "@/lib/transliterate";
 import type { ParsedPrescription } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +46,9 @@ async function parseWithClaude(
       max_tokens: 2000,
       system:
         "You extract structured prescriptions from Indian doctors' dictation. " +
+        "Extract every distinct medicine and keep each medicine's instructions separate. " +
+        "Map morning, afternoon, and night to timing_grid positions 0, 1, and 2, " +
+        "including English, Hindi, and Marathi time words. " +
         "Respond with a single JSON object and nothing else.",
       messages: [
         {
@@ -106,15 +111,35 @@ export async function POST(request: Request) {
   }
 
   const formulary = allBrands();
+  const deterministicResult = parsePrescription(cleaned, formulary, body.patient_name ?? "");
 
   // Step 3: optional Claude fast path, always validated in code.
   let result: ParsedPrescription;
   if (process.env.ANTHROPIC_API_KEY?.trim()) {
     try {
-      result = await parseWithClaude(cleaned, body.patient_name ?? "");
+      const claudeResult = await parseWithClaude(cleaned, body.patient_name ?? "");
+      const medicineKey = (brandName: string) =>
+        normalizeBrand(phoneticSkeleton(brandName));
+      const localMedicines = new Map(
+        deterministicResult.medicines.map((medicine) => [
+          medicineKey(medicine.brand_name),
+          medicine,
+        ]),
+      );
+      const mergedMedicines = claudeResult.medicines.map((medicine) => {
+        const key = medicineKey(medicine.brand_name);
+        const localMedicine = localMedicines.get(key);
+        if (localMedicine) localMedicines.delete(key);
+        return localMedicine ?? medicine;
+      });
+
+      result = {
+        ...claudeResult,
+        medicines: [...mergedMedicines, ...localMedicines.values()],
+      };
     } catch (err) {
       // Claude failed or produced invalid output: fall back cleanly.
-      result = parsePrescription(cleaned, formulary, body.patient_name ?? "");
+      result = deterministicResult;
       result.fell_back = true;
       result.warnings = [
         ...(result.warnings ?? []),
@@ -122,7 +147,7 @@ export async function POST(request: Request) {
       ];
     }
   } else {
-    result = parsePrescription(cleaned, formulary, body.patient_name ?? "");
+    result = deterministicResult;
   }
 
   return NextResponse.json(

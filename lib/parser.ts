@@ -121,7 +121,7 @@ const SLOT_N = 2;
  * "roz subah" / "OD" -> 1-0-0, "raat ko" / "HS" -> 0-0-1.
  */
 export function resolveTimingGrid(text: string): TimingGrid {
-  const t = text.toLowerCase();
+  const t = foldScript(text).toLowerCase();
 
   // Explicit shorthand first — most reliable.
   if (/\btds\b|\bd\.?b\.?d\.?\b/.test(t) || /\bteen baar\b/.test(t) || /\bteen baar din\b/.test(t)) {
@@ -132,27 +132,17 @@ export function resolveTimingGrid(text: string): TimingGrid {
     return [1, 0, 1];
   }
   if (/\bod\b/.test(t) || /\bevery morning\b/.test(t)) return [1, 0, 0];
-  if (/\bhs\b/.test(t) || /\bnight\b/.test(t)) return [0, 0, 1];
+  if (/\bhs\b/.test(t) || /\bsone se pehle\b/.test(t)) return [0, 0, 1];
 
-  // Spoken forms.
-  if (/\bteen baar\b/.test(t)) return [1, 1, 1];
-  if (/\bsubah\s*[-–]\s*shaam\b/.test(t)) return [1, 0, 1];
-  if (/\bsubah\s+aur\s+shaam\b/.test(t)) return [1, 0, 1];
-  if (/\bsubah\s+ek\s+baar\b/.test(t)) return [1, 0, 0];
-  if (/\broz\s+subah\b/.test(t)) return [1, 0, 0];
-  if (/\bsubah\b/.test(t) && !/\bshaam\b/.test(t)) return [1, 0, 0];
-  if (/\bshaam\b/.test(t) && !/\bsubah\b/.test(t)) return [1, 1, 0];
-  if (/\bdopahar\b/.test(t)) return [0, 1, 0];
-  if (/\bsone se pehle\b/.test(t)) return [0, 0, 1];
-  if (/\braat ko\b/.test(t) || /\braat ko sone\b/.test(t)) return [0, 0, 1];
-  if (/\bsone se pehle raat\b/.test(t)) return [0, 0, 1];
-  if (/\bnight time\b/.test(t)) return [0, 0, 1];
+  const morning =
+    /\b(?:mornings?|subah|subh|sakal(?:i|ee)?|sakaal(?:i|ee)?|skaal(?:i|ee)?|skal(?:i|ee)?)\b/.test(t);
+  const afternoon = /\b(?:afternoons?|noon|dopahar|dophar|dophr|dupa+r(?:i|ee)?)\b/.test(t);
+  const night =
+    /\b(?:nights?|evening|raat(?:r(?:i|ee)?)?|rat(?:r(?:i|ee)?)?|ratri|shaam|sandhyakali|sndhyaakaalee)\b/.test(t);
 
-  // "morning, afternoon and night"
-  if (/\b(subah|morning)\b/.test(t) && /\b(dopahar|afternoon)\b/.test(t) && /\b(raat|night)\b/.test(t)) {
-    return [1, 1, 1];
+  if (morning || afternoon || night) {
+    return [morning ? 1 : 0, afternoon ? 1 : 0, night ? 1 : 0];
   }
-  if (/\b(subah|morning)\b/.test(t) && /\b(raat|night)\b/.test(t)) return [1, 0, 1];
 
   // Fall back to once daily, morning.
   return [1, 0, 0];
@@ -354,14 +344,15 @@ export interface MedicineClause {
 
 /**
  * Splits a transcript into candidate medicine clauses.
- * Each clause is a fragment that mentions exactly one medicine plus its
- * instructions, so per-medicine timing/food/duration can be resolved locally.
+ * Each clause is a fragment whose medicine names and instructions are parsed
+ * independently, including when a recognizer omits spoken conjunctions.
  */
 export function splitMedicineClauses(text: string): MedicineClause[] {
   const clauses: MedicineClause[] = [];
 
   // Capture the offset of every split point while splitting.
-  const separator = /(\s*(?:,|;|\band\b|\bplus\b|\baur\b|\bphir\b|\bthen\b|\badd\b)\s*)/gi;
+  const separator =
+    /(\s*(?:,|;|\u0964|\band\b|\bplus\b|\baur\b|\baani\b|\bani\b|\bv\b|\bphir\b|\bthen\b|\badd\b|\u0914\u0930|\u0924\u0925\u093E|\u0906\u0923\u093F|(?:^|\s)\u0935(?=\s|$))\s*)/gi;
   let cursor = 0;
   let last = 0;
 
@@ -545,8 +536,7 @@ function extendWithStrength(text: string, end: number): number {
  * name cannot appear. The clause is romanised and vowel-stripped, then
  * matched against the phonetic index of the formulary.
  *
- * Returns the ORIGINAL spelling of the matched span so the doctor sees what
- * they said, not the romanisation.
+ * Returns the folded span; callers map its offsets back to the original text.
  */
 export function extractPhoneticCandidates(
   foldedClause: string,
@@ -556,32 +546,45 @@ export function extractPhoneticCandidates(
   if (phoneticIndex.bySkeleton.size === 0) return [];
 
   const out: { raw: string; start: number; end: number; entry: FormularyEntry }[] = [];
-  const taken: [number, number][] = [];
+  const tokens: { text: string; start: number; end: number }[] = [];
+  const tokenRe = /[a-z0-9-]+/gi;
+  let token: RegExpExecArray | null;
 
-  // Walk the clause word by word; each word (plus a following number) is
-  // reduced to a skeleton and looked up.
-  const wordRe = /[^\s,;]+(?:\s+\d{2,4})?/g;
-  let m: RegExpExecArray | null;
+  while ((token = tokenRe.exec(foldedClause)) !== null) {
+    tokens.push({ text: token[0], start: token.index, end: token.index + token[0].length });
+  }
 
-  while ((m = wordRe.exec(foldedClause)) !== null) {
-    const word = m[0];
-    const skeleton = phoneticSkeleton(word);
-    if (skeleton.length < 3) continue;
+  // Match up to four adjacent words so multi-word brands survive transliteration.
+  for (let i = 0; i < tokens.length;) {
+    let best:
+      | { entry: FormularyEntry; endIndex: number }
+      | undefined;
 
-    // The skeleton drops spaces, so "dolo 650" is one word group here but
-    // its skeleton is "dl650". Try the whole group first, then sub-words.
-    const hits = phoneticIndex.bySkeleton.get(skeleton);
-    if (!hits || hits.length === 0) continue;
+    for (let endIndex = Math.min(tokens.length, i + 4); endIndex > i; endIndex--) {
+      const start = tokens[i].start;
+      const end = tokens[endIndex - 1].end;
+      const skeleton = phoneticSkeleton(foldedClause.slice(start, end));
+      const hits = skeleton.length >= 3 ? phoneticIndex.bySkeleton.get(skeleton) : undefined;
+      if (hits?.length) {
+        best = { entry: hits[0], endIndex };
+        break;
+      }
+    }
 
-    const start = m.index;
-    const end = m.index + word.length;
+    if (!best) {
+      i++;
+      continue;
+    }
 
-    // Skip a span already claimed by an earlier, longer match.
-    const overlaps = taken.some(([s, e]) => start < e && end > s);
-    if (overlaps) continue;
-
-    taken.push([start, end]);
-    out.push({ raw: word, start, end, entry: hits[0] });
+    const start = tokens[i].start;
+    const end = tokens[best.endIndex - 1].end;
+    out.push({
+      raw: foldedClause.slice(start, end),
+      start,
+      end,
+      entry: best.entry,
+    });
+    i = best.endIndex;
   }
 
   void clauseStart;
@@ -696,24 +699,26 @@ function buildMedicine(
   defaults: { timing_grid: TimingGrid; food_rule: FoodRule; duration_days: number },
   protocolExpansion = false,
 ): Medicine {
-  const timing = resolveTimingGrid(instructionText);
-  const food = resolveFoodRule(instructionText);
-  const duration = resolveDurationDays(instructionText);
+  const instructions = foldScript(instructionText).toLowerCase();
+  const timing = resolveTimingGrid(instructions);
+  const food = resolveFoodRule(instructions);
+  const duration = resolveDurationDays(instructions);
 
   // Only override defaults when the local context actually says something.
-  const grid = /\b(baar|od|bd|tds|hs|qds|roz|subah|shaam|dopahar|raat|sone|morning|afternoon|night)\b/i.test(
-    instructionText,
-  )
+  const grid =
+    /\b(?:baar|od|bd|tds|hs|qds|roz|subah|subh|shaam|dopahar|dophar|dophr|raat|rat(?:r(?:i|ee)?)?|sone|morning|afternoon|night|evening|noon|sakal(?:i|ee)?|sakaal(?:i|ee)?|skaal(?:i|ee)?|skal(?:i|ee)?|dupa+r(?:i|ee)?|ratri|sandhyakali|sndhyaakaalee)\b/i.test(
+      instructions,
+    )
     ? timing
     : defaults.timing_grid;
 
   const foodExplicit =
     /\b(khali pet|khane ke baad|before food|after food|jevnaa?adhi|jevnanantar|empty stomach)\b/i.test(
-      instructionText,
+      instructions,
     );
   const rule = foodExplicit ? food : defaults.food_rule;
 
-  const durationExplicit = /\b(din|divas|naal|days|day)\b/i.test(instructionText);
+  const durationExplicit = /\b(din|divas|naal|days|day)\b/i.test(instructions);
   const days = durationExplicit ? duration : defaults.duration_days;
 
   return {
@@ -788,7 +793,9 @@ export function parsePrescription(
     const candidates = extractDrugCandidates(clause.text, formulary);
     if (candidates.length === 0) continue;
 
-    for (const candidate of candidates) {
+    const orderedCandidates = [...candidates].sort((a, b) => a.start - b.start);
+    for (let i = 0; i < orderedCandidates.length; i++) {
+      const candidate = orderedCandidates[i];
       const key = normalizeBrand(candidate.raw);
       if (!key || seenBrands.has(key)) continue;
 
@@ -796,17 +803,15 @@ export function parsePrescription(
       const grounded = groundBrand(candidate.raw, formulary);
       if (grounded.score < 0.2 && grounded.alternatives.length === 0) continue;
 
-      seenBrands.add(key);
+      const groundedKey = normalizeBrand(grounded.brand_name);
+      if (seenBrands.has(groundedKey)) continue;
+      seenBrands.add(groundedKey);
 
-      // Instruction context = the rest of this clause (plus a small look-ahead
-      // so "Dolo 650 subah-shaam" reads the timing that follows the brand).
-      //
-      // The clause offset is added so the slice is taken from the ORIGINAL
-      // transcript, not from the clause. Without that, a drug in the second
-      // clause reads the instructions of the first one.
-      const absEnd = clause.start + candidate.end;
-      const context =
-        clause.text.slice(candidate.end) + " " + lookAhead(text, absEnd);
+      // Keep each medicine's instructions within the space between drug names.
+      const nextCandidate = orderedCandidates[i + 1];
+      const contextStart = candidate.start;
+      const contextEnd = nextCandidate?.start ?? clause.text.length;
+      const context = clause.text.slice(contextStart, contextEnd);
 
       const med = buildMedicine(grounded, context, {
         timing_grid: [1, 0, 0],
@@ -818,14 +823,9 @@ export function parsePrescription(
     }
   }
 
-  // 3) Non-Latin script pass: the doctor dictated in Hindi/Marathi/Tamil, so
-  //    the brand names are in Devanagari/Tamil and cannot match the Latin
-  //    formulary literally. The clause is romanised and matched phonetically.
-  //
-  //    This runs only when the literal pass found nothing, because a Latin
-  //    transcript that already produced medicines must not gain phonetic
-  //    duplicates.
-  if (medicines.length === 0 && needsPhoneticMatch(text)) {
+  // 3) Run phonetic matching alongside literal matching so mixed-script
+  //    transcripts still contribute their Devanagari medicine names.
+  if (needsPhoneticMatch(text)) {
     const folded = foldScriptWithMap(text);
     const phoneticIndex = buildPhoneticIndex(formulary);
 
@@ -833,25 +833,33 @@ export function parsePrescription(
       const candidates = extractPhoneticCandidates(clause.text, clause.start, phoneticIndex);
       if (candidates.length === 0) continue;
 
-      for (const candidate of candidates) {
+      const orderedCandidates = [...candidates].sort((a, b) => a.start - b.start);
+      for (let i = 0; i < orderedCandidates.length; i++) {
+        const candidate = orderedCandidates[i];
         const key = normalizeBrand(candidate.entry.brand_name);
         if (!key || seenBrands.has(key)) continue;
 
         const grounded = groundBrand(candidate.entry.brand_name, formulary);
         if (grounded.score < 0.2 && grounded.alternatives.length === 0) continue;
 
-        seenBrands.add(key);
+        const groundedKey = normalizeBrand(grounded.brand_name);
+        if (seenBrands.has(groundedKey)) continue;
+        seenBrands.add(groundedKey);
 
         // Map the folded offsets back to the ORIGINAL text so the instruction
         // context ("teen din", "khali pet") is read from the source script.
         const absFoldedEnd = clause.start + candidate.end;
         const absFoldedStart = clause.start + candidate.start;
-        const origEnd = folded.map[absFoldedEnd] ?? absFoldedEnd;
+        const origEnd =
+          absFoldedEnd > 0
+            ? (folded.map[absFoldedEnd - 1] ?? absFoldedEnd - 1) + 1
+            : 0;
         const origStart = folded.map[absFoldedStart] ?? absFoldedStart;
 
-        // The instruction words may be in Devanagari too, so fold them for
-        // the timing/food/duration resolvers (which are Latin-keyword based).
-        const context = foldScript(text.slice(origEnd, origEnd + 90));
+        const nextCandidate = orderedCandidates[i + 1];
+        const contextStart = candidate.start;
+        const contextEnd = nextCandidate?.start ?? clause.text.length;
+        const context = clause.text.slice(contextStart, contextEnd);
 
         const med = buildMedicine(grounded, context, {
           timing_grid: [1, 0, 0],
@@ -879,15 +887,6 @@ export function parsePrescription(
     engine: "deterministic",
     warnings: warnings.length ? warnings : undefined,
   };
-}
-
-/** Reads the next ~70 chars after a brand so trailing instructions are seen. */
-function lookAhead(text: string, end: number): string {
-  const snippet = text.slice(end, end + 70);
-  // Stop at the next brand-like token so instructions do not bleed across drugs.
-  const m = snippet.match(/\b[A-Z][A-Za-z0-9-]+(?:\s+\d{2,4})?\b/);
-  if (m && m.index !== undefined && m.index > 0) return snippet.slice(0, m.index);
-  return snippet;
 }
 
 /** Extracts the patient name from the opening of a dictated line. */

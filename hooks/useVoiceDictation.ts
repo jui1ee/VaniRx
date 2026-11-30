@@ -335,8 +335,7 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
             delta?: string;
           };
           if (data.type === "transcript.delta" && data.delta) {
-            const next = state.transcript + data.delta;
-            transcriptRef.current = next;
+            transcriptRef.current += data.delta;
             setState((s) => ({ ...s, transcript: s.transcript + data.delta }));
           } else if (data.type === "transcript.final" && data.text) {
             transcriptRef.current = data.text;

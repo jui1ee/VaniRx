@@ -85,6 +85,7 @@ Other scripts:
 ```bash
 npm run build        # production build (standalone output)
 npm start            # serve the production build
+npm test             # parser regression tests
 npm run typecheck    # tsc --noEmit
 npm run formulary:build   # regenerate data/indian_formulary.json from the CSV
 npm run signature:build   # regenerate public/signature.png
@@ -147,14 +148,17 @@ Otherwise the transcript is sanitised and posted to `/api/parse-rx`.
 
 **Timing** → Morning-Afternoon-Night grid:
 
-| Spoken | Shorthand | Grid |
-| --- | --- | --- |
-| `subah-shaam` | `BD` | `1-0-1` |
-| `teen baar` | `TDS` | `1-1-1` |
-| `roz subah`, `subah ek baar` | `OD` | `1-0-0` |
-| `raat ko`, `sone se pehle` | `HS` | `0-0-1` |
+| Slot | English | Hindi | Marathi | Grid |
+| --- | --- | --- | --- | --- |
+| Morning | `morning` | `subah` / सुबह | `sakali` / सकाळी | `1-0-0` |
+| Afternoon | `afternoon`, `noon` | `dopahar` / दोपहर | `dupari` / दुपारी | `0-1-0` |
+| Night | `night`, `evening` | `raat`, `shaam` / रात, शाम | `ratri`, `sandhyakali` / रात्री, संध्याकाळी | `0-0-1` |
+| Morning + night | `morning and night` | `subah-shaam` / सुबह-शाम | `sakali ani ratri` / सकाळी आणि रात्री | `1-0-1` |
+| All three | `morning, afternoon and night` | `subah, dopahar aur raat` | `sakali, dupari ani ratri` | `1-1-1` |
 
 **Food rule** → `khali pet` / `before food` / `jevnaadhi` → **Before Food**; `khane ke baad` / `after food` / `jevnanantar` → **After Food**.
+
+Distinct medicine names are extracted across comma-separated lists and common English, Hindi, and Marathi conjunctions. Each medicine's timing is resolved from its own clause.
 
 **Duration** → number words across Hindi (`ek`, `do`, `teen`, `chaar`, `paanch`, `saat`), Marathi (`don`, `paach`) and Tamil (`onnu`, `oru`, `rendu`, `moonu`, `anju`, `ezhu`), plus digits before `din` / `divas` / `naal` / `days`.
 
