@@ -1,6 +1,6 @@
 # VaniRx
 
-**Voice to prescription for Indian doctors.** A doctor dictates a prescription in fast Hinglish, Marathi or Tamil-English; VaniRx grounds every drug name against a real Indian medicine dataset, renders an editable clinical card, sends a jargon-free message to the patient in their own language, and issues a QR-coded prescription that a pharmacist can verify and lock — from any phone, with no login and no app install.
+**Voice to prescription for Indian doctors.** A doctor dictates in English/Hinglish, Hindi, or Marathi; VaniRx extracts multiple medicines and their separate instructions, grounds drug names against an Indian medicine dataset, and prepares an editable prescription with a patient message and QR-coded PDF.
 
 > **Prototype.** Not a medical device. Not a substitute for clinical judgement.
 
@@ -12,7 +12,7 @@
 - [Quick start (Docker)](#quick-start-docker)
 - [Local development](#local-development)
 - [Environment variables](#environment-variables)
-- [The five-step flow](#the-five-step-flow)
+- [The four-step flow](#the-four-step-flow)
 - [Architecture](#architecture)
 - [Formulary dataset & attribution](#formulary-dataset--attribution)
 - [Regulatory notes](#regulatory-notes)
@@ -25,11 +25,10 @@
 
 | Step | What happens |
 | --- | --- |
-| **1. Capture** | Hold the mic and dictate. Live waveform + streaming transcript. Indian brand names are fed to the recogniser as a dictionary so "Pan-D" does not become "Pande". |
-| **2. Clean** | Mid-sentence self-corrections are resolved (`"Dolo 500… actually Dolo 650"` keeps only `Dolo 650`), spoken fillers (`uh`, `um`, `dekhiye`, `toh`) are stripped. |
-| **3. Extract & ground** | Timing (`1-0-1`), food rule (`Before/After Food`) and duration are parsed across Hindi/Marathi/Tamil number words. Every brand is matched against the offline Indian formulary with combined trigram Jaccard + Levenshtein similarity. |
-| **4. Confirm** | Editable cards with a Morning-Afternoon-Night grid. Unrecognised drugs turn **amber** with one-tap replacement chips and block approval. Schedule X drugs turn **red** and require a printed slip with a wet signature. |
-| **5. Send & lock** | Approved prescriptions get an HMAC-SHA256 signature, a green confirmation banner, a patient WhatsApp message with text-to-speech, a clinic letterhead PDF with a QR code, and a pharmacist lock that flips `ACTIVE → DISPENSED` atomically. |
+| **1. Capture** | Hold the mic to dictate. Releasing it leaves the transcript on screen for review; it does not parse or change steps. Edit the text, then select **Parse transcript**. |
+| **2. Extract & confirm medicines** | Extracts multiple medicine names and keeps each medicine's timing separate. English, Hindi, and Marathi time phrases map to Morning-Afternoon-Night. Unclear names show **Did you mean?** suggestions here. |
+| **3. Confirm prescription** | Review and edit medicine, dose times, food instructions, and duration. Unverified medicines must be resolved before approval. Schedule X entries show a warning and print-slip option. |
+| **4. Send & verify** | Approved prescriptions receive an HMAC-SHA256 signature, patient message, clinic PDF with QR code, and an atomic pharmacist lock that changes `ACTIVE → DISPENSED`. |
 
 ### Zero-key by design
 
@@ -37,7 +36,7 @@ The app **boots and completes the entire flow with no `.env` file and no API key
 
 | Integration | With key | Without key (default) |
 | --- | --- | --- |
-| Wispr Flow | 16 kHz PCM streamed to the Wispr WebSocket | Browser Web Speech API (`en-IN`) |
+| Wispr Flow | 16 kHz PCM streamed to the Wispr WebSocket | Browser Web Speech API using the selected English, Hindi, or Marathi locale |
 | Anthropic | Claude fast path for structured extraction | Deterministic TypeScript parser |
 | WhatsApp | Meta WhatsApp Cloud API | In-app simulator + `wa.me` deep link |
 | HMAC secret | `HMAC_SECRET` from the environment | 32-byte secret generated once at first boot and persisted in `data/runtime_db.json` |
@@ -91,6 +90,8 @@ npm run formulary:build   # regenerate data/indian_formulary.json from the CSV
 npm run signature:build   # regenerate public/signature.png
 ```
 
+`npm test` runs focused parser regressions for English, Hindi, and Marathi timing, multiple medicines with separate times, and Devanagari medicine names.
+
 ### Regenerating the formulary
 
 `data/indian_formulary.json` is **committed**, so a fresh clone needs no network access. To rebuild it from the source dataset:
@@ -128,23 +129,27 @@ The Doctor Workspace ships with four one-click presets that exercise the whole p
 
 ---
 
-## The five-step flow
+## The four-step flow
 
-### Step 1 — Setup and capture
+### Step 1 — Setup, capture, and transcript review
 
 Patient name, age, preferred language (`Hindi`, `Marathi`, `Tamil`, `Bengali`, `English`) and a 10-digit WhatsApp number, plus one large **Hold to Dictate Rx** button driven by pointer events (`onPointerDown` / `onPointerUp` / `onPointerLeave`).
 
-While held, a live `<canvas>` waveform and the streaming transcript are shown. The transcript box is always editable and auto-expands when speech recognition is unsupported or the microphone is denied.
+While held, a live `<canvas>` waveform and the streaming transcript are shown. Releasing the button only completes dictation: the doctor stays on this step and can review or edit the transcript. Select **Parse transcript** when ready to continue. The transcript box is editable and auto-expands when speech recognition is unsupported or the microphone is denied.
 
-### Step 2 — Clean transcript
+The dictation language is selected separately from the patient's message language: English/Hinglish, Hindi, or Marathi.
 
-If the capture is shorter than 1500 ms or produced no text, the app stops with exactly:
+An info hint explains how to dictate multiple medicines with connectors such as English **and**, Hindi **aur**, or Marathi **aani**.
+
+### Step 2 — Extract and confirm medicines
+
+Selecting **Parse transcript** sanitises the transcript and extracts all detected medicines. If the capture was shorter than 1500 ms or produced no text, the app stops with exactly:
 
 > Audio unclear — hold mic closer and repeat medicine names.
 
-Otherwise the transcript is sanitised and posted to `/api/parse-rx`.
+Each medicine keeps its own timing and instructions. The parser supports multiple medicine names in a transcript and recognizes English, Hindi, and Marathi timing phrases.
 
-### Step 3 — Structured extraction and formulary grounding
+#### Structured extraction and formulary grounding
 
 **Timing** → Morning-Afternoon-Night grid:
 
@@ -160,23 +165,23 @@ Otherwise the transcript is sanitised and posted to `/api/parse-rx`.
 
 Distinct medicine names are extracted across comma-separated lists and common English, Hindi, and Marathi conjunctions. Each medicine's timing is resolved from its own clause.
 
-**Duration** → number words across Hindi (`ek`, `do`, `teen`, `chaar`, `paanch`, `saat`), Marathi (`don`, `paach`) and Tamil (`onnu`, `oru`, `rendu`, `moonu`, `anju`, `ezhu`), plus digits before `din` / `divas` / `naal` / `days`.
+**Duration** → number words across Hindi (`ek`, `do`, `teen`, `chaar`, `paanch`, `saat`), Marathi (`don`, `paach`) and supported Tamil terms (`onnu`, `oru`, `rendu`, `moonu`, `anju`, `ezhu`), plus digits before `din` / `divas` / `naal` / `days`.
 
 **Grounding** → the brand name is normalised (form words stripped, lowercased) and compared against `data/indian_formulary.json` using combined trigram Jaccard + Levenshtein similarity:
 
 - score `>= 0.85` → verified; brand, generic, strength and schedule class are attached from the dataset row
-- score `< 0.85` → `needs_verification: true`, and the closest matches are offered as one-tap replacement chips
+- score `< 0.85` → `needs_verification: true`; the closest matches are offered as one-tap **Did you mean?** choices in this step
 
 Every card shows the drug as `Dolo 650 (Paracetamol 650 mg)`.
 
-### Step 4 — Doctor confirmation
+### Step 3 — Confirm prescription
 
-Cards render within 2 seconds with the diagnosis, a tap-to-toggle `M-A-N` grid labelled `1-0-1`, a `Before Food` / `After Food` badge, duration in days, `Edit` and `Approve and Send`.
+Review the editable medicine cards, diagnosis, tap-to-toggle `M-A-N` grid labelled `1-0-1`, `Before Food` / `After Food` badge, and duration in days. Brand, generic, strength, and schedule class can be edited. Info hints explain the editable fields.
 
-- **Amber rows** carry a `Verify Drug` badge and replacement chips. `Approve and Send` stays **disabled** until every amber row is confirmed. The API rejects unverified medicines with `409` even if the client is bypassed.
+- **Amber rows** carry a `Verify Drug` badge. Unverified medicines must be confirmed before **Approve and Send**; the API also rejects unverified medicines with `409`.
 - **Schedule X rows** show a red banner — *"Schedule X Drug — Print slip and add physical wet signature"* — with a one-tap `58mm` thermal print view (`@media print` CSS + `window.print()`).
 
-### Step 5 — Dual delivery and pharmacy lock
+### Step 4 — Dual delivery and pharmacy lock
 
 Approving stores the prescription with an incrementing id starting at `VRX-1042`, an HMAC-SHA256 signature and status `ACTIVE`, then shows a green banner:
 
@@ -206,7 +211,7 @@ app/
   api/pdf/[rxId]/route.ts       A4 letterhead + QR
   api/wispr-token/route.ts      Short-lived Wispr client token
 components/
-  DoctorWorkspace.tsx           Steps 1, 2, 4
+  DoctorWorkspace.tsx           Four-stage doctor workflow
   WhatsAppSimulator.tsx         Patient message, TTS, deep link
   PharmacistVerify.tsx          Live pharmacist view
 hooks/

@@ -1,10 +1,11 @@
 # VaniRx — Project Status
 
-Voice-to-prescription prototype for Indian doctors. Dictate in Hinglish/Marathi/Tamil → grounded
-prescription → bilingual patient WhatsApp → QR-verified pharmacy lock.
+Voice-to-prescription prototype for Indian doctors. Dictate in English/Hinglish, Hindi, or Marathi.
+VaniRx extracts and grounds medicines, prepares a prescription, delivers a patient message and
+QR-coded PDF, and supports pharmacist dispensing verification.
 
 **Stack:** Next.js 15.5.4 (App Router, TS), Tailwind, pdf-lib, qrcode. `output: "standalone"`.
-**Code:** 5,662 lines across 25 source files (`app/`, `components/`, `hooks/`, `lib/`, `scripts/`).
+**Workflow:** four stages — Capture, Extract & Confirm Medicines, Confirm Prescription, Send.
 
 ---
 
@@ -15,10 +16,12 @@ prescription → bilingual patient WhatsApp → QR-verified pharmacy lock.
 | Build | `npm run build` green, `tsc --noEmit` clean |
 | Runtime | Boots with zero keys; standalone server verified on port 3000 |
 | Formulary | 801 brands committed, built from the real Kaggle dataset |
-| Presets 1–4 | All verified in a real browser |
+| Parser tests | Four regression tests pass for multilingual timing and multi-medicine extraction |
+| Typecheck | `npm run typecheck` clean |
+| Browser verification | Pending; the prior Playwright check could not run because its browser executable was unavailable |
 | HTTP surface | 28/28 end-to-end checks pass |
 | PDF | 19/19 structural checks pass (A4, QR + signature embedded, all fields) |
-| README | 56/56 factual claims verified against live code |
+| Documentation | README and Project status now describe the four-stage workflow and explicit transcript parsing |
 | Docker | Layout simulated + booted; **not** built with a real Docker daemon |
 
 ---
@@ -26,13 +29,20 @@ prescription → bilingual patient WhatsApp → QR-verified pharmacy lock.
 ## Operation flow
 
 ```
-Hold mic ──► raw audio ──► STT (Wispr WebSocket | Web Speech API)
+Hold mic ──► raw audio ──► STT (Wispr WebSocket | selected Web Speech locale)
+                                     │
+                                     ▼
+             release leaves editable transcript on Capture
+                                     │
+                 doctor reviews/edits, then clicks
+                         "Parse transcript"
                                      │
                                      ▼
                     sanitize: self-correction → fillers
                                      │
                                      ▼
-                    parse: timing / food / duration / brand
+          extract all medicines + separate timing/instructions
+             (English, Hindi, and Marathi time phrases)
                                      │
                                      ▼
                     ground vs data/indian_formulary.json
@@ -41,9 +51,9 @@ Hold mic ──► raw audio ──► STT (Wispr WebSocket | Web Speech API)
               ┌──────────────────────┴──────────────────────┐
         score ≥ 0.85                                 score < 0.85
               │                                            │
-        "Verified" (teal)                    "Verify Drug" (amber) + chips
+        "Verified" (teal)                    "Verify Drug" (amber) + suggestions
               │                                            │
-              │                                    tap chip to confirm
+              │                                 choose suggestion in Step 2
               └──────────────────────┬──────────────────────┘
                                      ▼
                      Schedule X? ──yes──► red banner + 58mm print slip
@@ -79,13 +89,23 @@ Hold mic ──► raw audio ──► STT (Wispr WebSocket | Web Speech API)
 **Capture**
 - Hold-to-dictate (pointer events), live canvas waveform, streaming transcript
 - Wispr Flow streaming (server-minted token, key never reaches client) + Web Speech fallback
-- Editable transcript box, auto-expands when unsupported/denied
+- Releasing dictation keeps the doctor on Capture; the editable transcript stays available until **Parse transcript** is clicked and expands when speech recognition is unavailable
+- Dictation language can be selected as English/Hinglish, Hindi, or Marathi
+- Accessible info tips explain editable fields and recommend “and” / “aur” / “aani” between medicine-and-time phrases
 - 4 one-click presets
 
 **Parsing**
-- Self-correction resolution, filler stripping
-- Timing grid M/A/N, food rule, duration across Hindi/Marathi/Tamil number words
+- Extracts multiple distinct medicines from one transcript, with timing kept separate per medicine
+- English, Hindi, and Marathi timing phrases map to Morning-Afternoon-Night (M-A-N)
+- Handles English/Hindi/Marathi conjunctions and mixed Latin/Devanagari medicine names
+- Self-correction resolution, filler stripping, food rule, and duration parsing
 - Protocol expansion ("Viral Fever Protocol" → 3 drugs)
+
+**Review workflow**
+- Four stages: Capture → Extract & Confirm Medicines → Confirm Prescription → Send
+- “Did you mean?” medicine suggestions appear in the extraction stage
+- Prescription details remain editable in the separate confirmation stage
+- Unverified medicine matches block approval; info icons clarify controls and dictation guidance
 
 **Grounding**
 - 801-brand offline formulary, zero runtime network calls
@@ -131,7 +151,7 @@ Hold mic ──► raw audio ──► STT (Wispr WebSocket | Web Speech API)
 7. Real microphone capture on a device — only the Web Speech fallback was exercised
 
 **Hardening / polish**
-8. No automated test suite — verification was ad-hoc scripts
+8. Automated tests are limited to four parser regression tests; API, UI, and end-to-end coverage is still needed
 9. No auth on any route; anyone with an `rxId` can read a prescription (the `sig` is the only gate)
 10. No rate limiting on the API routes
 11. Schedule X classification is keyword-based, not authoritative — flag before any real use
