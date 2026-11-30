@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { canonicalPayload, signPayload } from "@/lib/crypto";
+import { buildPrescriptionPdf } from "@/lib/pdf";
+import { deriveOrigin } from "@/lib/origin";
 import { allocateRxId, ensureSecret, savePrescription } from "@/lib/store";
 import { renderPatientMessage } from "@/lib/templates";
 import type {
@@ -95,6 +97,72 @@ async function sendViaWhatsAppCloudApi(
 }
 
 /**
+ * Uploads the prescription PDF to WhatsApp and sends it as a document.
+ *
+ * The Cloud API needs a two-step handshake for documents:
+ *   1. POST the raw bytes to /media and get a media id.
+ *   2. Send a message of type "document" referencing that media id.
+ *
+ * The PDF is built from the SAME prescription that produced the text
+ * message, so the patient receives the signed A4 letterhead.
+ *
+ * Returns false when the integration is not configured or any step fails.
+ */
+async function sendPdfViaWhatsAppCloudApi(
+  to: string,
+  pdfBytes: Uint8Array,
+  filename: string,
+): Promise<boolean> {
+  const token = process.env.WHATSAPP_TOKEN?.trim();
+  const phoneId = process.env.WHATSAPP_PHONE_ID?.trim();
+  if (!token || !phoneId) return false;
+
+  try {
+    // Step 1: upload the media.
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([pdfBytes as unknown as BlobPart], { type: "application/pdf" }),
+      filename,
+    );
+    form.append("type", "application/pdf");
+    form.append("messaging_product", "whatsapp");
+
+    const upload = await fetch(`https://graph.facebook.com/v26.0/${phoneId}/media`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: form,
+    });
+    if (!upload.ok) return false;
+
+    const uploaded = (await upload.json()) as { id?: string };
+    if (!uploaded.id) return false;
+
+    // Step 2: send the document message.
+    const res = await fetch(`https://graph.facebook.com/v26.0/${phoneId}/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: "document",
+        document: {
+          id: uploaded.id,
+          filename,
+          caption: "Your prescription (PDF) — scan the QR to verify.",
+        },
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Step 5: persist the approved prescription, sign it, and deliver it.
  */
 export async function POST(request: Request) {
@@ -104,6 +172,8 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
   }
+
+  const origin = deriveOrigin(request);
 
   const patientName = (body.patient_name ?? "").trim();
   const phone = (body.phone ?? "").replace(/\D/g, "").slice(-10);
@@ -177,6 +247,26 @@ export async function POST(request: Request) {
   const sent = await sendViaWhatsAppCloudApi(`91${phone}`, message);
   if (sent) rx.delivery_mode = "whatsapp_cloud_api";
 
+  // Optional WhatsApp delivery of the signed PDF, right after the text.
+  //
+  // The PDF is built from the SAME prescription, so the patient gets the
+  // letterhead the doctor signed, with the verification QR on it.
+  let pdfSent = false;
+  if (process.env.WHATSAPP_TOKEN?.trim() && process.env.WHATSAPP_PHONE_ID?.trim()) {
+    try {
+      const pdf = await buildPrescriptionPdf(rx, origin);
+      pdfSent = await sendPdfViaWhatsAppCloudApi(
+        `91${phone}`,
+        pdf,
+        `${rx.rx_id}.pdf`,
+      );
+      rx.pdf_sent = pdfSent;
+    } catch {
+      // A PDF failure must not lose the text message that already went out.
+      pdfSent = false;
+    }
+  }
+
   savePrescription(rx);
 
   const deliveryMode: DeliveryMode = rx.delivery_mode;
@@ -187,6 +277,8 @@ export async function POST(request: Request) {
       rxId,
       deliveryMode,
       message,
+      pdfSent,
+      pdfUrl: `/api/pdf/${rx.rx_id}`,
       whatsappLink: `https://wa.me/91${phone}?text=${encodeURIComponent(message)}`,
     },
     { status: 201, headers: { "Cache-Control": "no-store" } },

@@ -7,12 +7,16 @@ import type {
   TimingGrid,
 } from "./types";
 import {
+  buildPhoneticIndex,
   inferScheduleClass,
+  needsPhoneticMatch,
   normalizeBrand,
   searchFormularyIn,
   similarity,
   splitComposition,
+  type PhoneticIndex,
 } from "./formulary";
+import { foldScript, foldScriptWithMap, phoneticSkeleton } from "./transliterate";
 import type { FormularyEntry } from "./types";
 
 /**
@@ -336,27 +340,53 @@ const NON_DRUG_WORDS = new Set([
 ]);
 
 /**
+ * A clause of the transcript, with its offset in the ORIGINAL text.
+ *
+ * The offset matters: instruction context has to be sliced out of the
+ * original transcript, not out of the clause, or a drug in the second clause
+ * reads instructions belonging to the first one.
+ */
+export interface MedicineClause {
+  text: string;
+  /** Character offset of `text` inside the original transcript. */
+  start: number;
+}
+
+/**
  * Splits a transcript into candidate medicine clauses.
  * Each clause is a fragment that mentions exactly one medicine plus its
  * instructions, so per-medicine timing/food/duration can be resolved locally.
  */
-export function splitMedicineClauses(text: string): string[] {
-  const parts = text
-    .split(/(?:\s*(?:,|;|\band\b|\bplus\b|\baur\b|\bphir\b|\bthen\b|\badd\b)\s*)/i)
-    .map((p) => p.trim())
-    .filter(Boolean);
+export function splitMedicineClauses(text: string): MedicineClause[] {
+  const clauses: MedicineClause[] = [];
 
-  const clauses: string[] = [];
-  for (const part of parts) {
-    // A clause may still carry two brands ("Dolo 650 aur Pan-D roz subah").
-    // We keep the part whole and let the brand extractor handle multiple hits.
-    clauses.push(part);
+  // Capture the offset of every split point while splitting.
+  const separator = /(\s*(?:,|;|\band\b|\bplus\b|\baur\b|\bphir\b|\bthen\b|\badd\b)\s*)/gi;
+  let cursor = 0;
+  let last = 0;
+
+  for (let m = separator.exec(text); m !== null; m = separator.exec(text)) {
+    const piece = text.slice(last, m.index);
+    if (piece.trim()) {
+      clauses.push({ text: piece.trim(), start: last + (piece.length - piece.trimStart().length) });
+    }
+    last = m.index + m[0].length;
+    cursor = last;
   }
+  void cursor;
+
+  const tail = text.slice(last);
+  if (tail.trim()) {
+    clauses.push({ text: tail.trim(), start: last + (tail.length - tail.trimStart().length) });
+  }
+
   return clauses;
 }
 
-/** A drug-name candidate extracted from a clause. */
-interface DrugCandidate {
+/**
+ * A drug-name candidate extracted from a clause.
+ */
+export interface DrugCandidate {
   raw: string;
   /** Character offset in the original transcript, used to slice instructions. */
   start: number;
@@ -364,15 +394,100 @@ interface DrugCandidate {
 }
 
 /**
- * Extracts drug-name candidates from a clause.
- * Matches capitalised words, brand-with-strength patterns ("Dolo 650",
- * "Augmentin 625 Duo"), and hyphenated brands ("Pan-D").
+ * Builds a lookup of every formulary brand, indexed for literal matching.
+ *
+ * Literal matching is what fixes the "typed in lowercase" bug: the old
+ * extractor only ever looked for CAPITALISED tokens, so a doctor who typed
+ * "dolo 650" got zero medicines. Matching the literal brand name (in any
+ * case) is exact and far safer than guessing from capitalisation.
  */
-export function extractDrugCandidates(clause: string): DrugCandidate[] {
+export interface FormularyIndex {
+  /** brand key (normalised) -> formulary rows. */
+  byKey: Map<string, FormularyEntry[]>;
+  /** All distinct normalised brand keys, for prefix/substring lookups. */
+  keys: string[];
+}
+
+const EMPTY_INDEX: FormularyIndex = { byKey: new Map(), keys: [] };
+
+/** Builds the literal brand index for a formulary. */
+export function buildFormularyIndex(formulary: FormularyEntry[]): FormularyIndex {
+  const byKey = new Map<string, FormularyEntry[]>();
+  for (const entry of formulary) {
+    const key = normalizeBrand(entry.brand_name);
+    if (!key) continue;
+    const list = byKey.get(key);
+    if (list) list.push(entry);
+    else byKey.set(key, [entry]);
+  }
+  return { byKey, keys: Array.from(byKey.keys()) };
+}
+
+/**
+ * Extracts drug-name candidates from a clause.
+ *
+ * Two strategies, both case-insensitive:
+ *
+ *  1. **Literal** — the clause contains a formulary brand name verbatim
+ *     ("dolo 650", "Pan-D", "augmentin 625 duo"). This is the reliable path
+ *     for typed input, lowercase dictation and speech transcripts.
+ *
+ *  2. **Capitalised tokens** — the clause contains a capitalised word that
+ *     is close enough to a brand ("Azithal 250" -> "Azithral 250"). Kept for
+ *     misspelt drugs, where a literal match cannot exist.
+ *
+ * Literal matches always win: they are exact.
+ */
+export function extractDrugCandidates(
+  clause: string,
+  formulary?: FormularyEntry[],
+): DrugCandidate[] {
   const candidates: DrugCandidate[] = [];
   const seen = new Set<string>();
 
-  // Pattern: 1-3 capitalised tokens, optionally followed by a strength number.
+  const add = (raw: string, start: number, end: number) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+
+    const key = normalizeBrand(trimmed);
+    if (!key || key.length < 2) return;
+    if (NON_DRUG_WORDS.has(key)) return;
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    candidates.push({ raw: trimmed, start, end });
+  };
+
+  // 1) Literal formulary brands.
+  const index = formulary ? buildFormularyIndex(formulary) : EMPTY_INDEX;
+  for (const key of index.keys) {
+    if (key.length < 4) continue;
+
+    const haystack = clause.toLowerCase();
+    let from = 0;
+    for (;;) {
+      const at = haystack.indexOf(key, from);
+      if (at === -1) break;
+
+      const end = at + key.length;
+      const before = at === 0 ? " " : haystack[at - 1];
+      const after = end >= haystack.length ? " " : haystack[end];
+
+      if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) {
+        // Extend past a trailing strength the doctor dictated ("dolo 650").
+        const extended = extendWithStrength(clause, end);
+        add(clause.slice(at, extended), at, extended);
+      }
+      from = at + 1;
+    }
+  }
+
+  // Longest literal match first, so "dolo 650" is not shadowed by "dolo".
+  candidates.sort((a, b) => b.raw.length - a.raw.length);
+
+  // 2) Capitalised tokens that are NOT already covered by a literal match.
+  const coveredRanges = candidates.map((c) => [c.start, c.end] as const);
+
   const brandRe =
     /\b([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)?(?:\s+[A-Z0-9][A-Za-z0-9\-]*){0,2})(?:\s+(\d{2,4}))?\b/g;
 
@@ -381,16 +496,28 @@ export function extractDrugCandidates(clause: string): DrugCandidate[] {
     let raw = match[0].trim();
 
     // Drop a trailing lowercase connective that the regex may have absorbed.
-    raw = raw.replace(/\s+(and|aur|for|in|by|with|ko|ka|ki|ke|hai|hai|ek|aur)\s*$/i, "").trim();
+    raw = raw.replace(/\s+(and|aur|for|in|by|with|ko|ka|ki|ke|hai|ek)\s*$/i, "").trim();
     if (!raw) continue;
 
-    // Strip a trailing pure strength number that duplicates the brand.
+    // Skip a token already covered by a literal match.
+    const overlaps = coveredRanges.some(
+      ([s, e]) => match!.index < e && match!.index + match![0].length > s,
+    );
+    if (overlaps) continue;
+
     const key = normalizeBrand(raw);
     if (!key || key.length < 2) continue;
     if (NON_DRUG_WORDS.has(key)) continue;
     if (seen.has(key)) continue;
-    seen.add(key);
 
+    // A capitalised token is only a drug candidate if it actually resembles a
+    // brand. "Ramesh" must not become a medicine.
+    if (formulary && formulary.length > 0) {
+      const probe = searchFormularyIn(formulary, raw, 1);
+      if (probe.score < 0.2 && probe.alternatives.length === 0) continue;
+    }
+
+    seen.add(key);
     candidates.push({
       raw,
       start: match.index,
@@ -399,6 +526,66 @@ export function extractDrugCandidates(clause: string): DrugCandidate[] {
   }
 
   return candidates;
+}
+
+/**
+ * Extends a match end past an adjacent strength number, so a literal brand
+ * match picks up "650" from "dolo 650" and the strength is not lost.
+ */
+function extendWithStrength(text: string, end: number): number {
+  const m = /^(\s+\d{2,4})\b/.exec(text.slice(end));
+  if (!m) return end;
+  return end + m[0].length;
+}
+
+/**
+ * Extracts drug-name candidates from a clause by phonetic (skeleton) match.
+ *
+ * Used for clauses written in a non-Latin script, where the literal brand
+ * name cannot appear. The clause is romanised and vowel-stripped, then
+ * matched against the phonetic index of the formulary.
+ *
+ * Returns the ORIGINAL spelling of the matched span so the doctor sees what
+ * they said, not the romanisation.
+ */
+export function extractPhoneticCandidates(
+  foldedClause: string,
+  clauseStart: number,
+  phoneticIndex: PhoneticIndex,
+): { raw: string; start: number; end: number; entry: FormularyEntry }[] {
+  if (phoneticIndex.bySkeleton.size === 0) return [];
+
+  const out: { raw: string; start: number; end: number; entry: FormularyEntry }[] = [];
+  const taken: [number, number][] = [];
+
+  // Walk the clause word by word; each word (plus a following number) is
+  // reduced to a skeleton and looked up.
+  const wordRe = /[^\s,;]+(?:\s+\d{2,4})?/g;
+  let m: RegExpExecArray | null;
+
+  while ((m = wordRe.exec(foldedClause)) !== null) {
+    const word = m[0];
+    const skeleton = phoneticSkeleton(word);
+    if (skeleton.length < 3) continue;
+
+    // The skeleton drops spaces, so "dolo 650" is one word group here but
+    // its skeleton is "dl650". Try the whole group first, then sub-words.
+    const hits = phoneticIndex.bySkeleton.get(skeleton);
+    if (!hits || hits.length === 0) continue;
+
+    const start = m.index;
+    const end = m.index + word.length;
+
+    // Skip a span already claimed by an earlier, longer match.
+    const overlaps = taken.some(([s, e]) => start < e && end > s);
+    if (overlaps) continue;
+
+    taken.push([start, end]);
+    out.push({ raw: word, start, end, entry: hits[0] });
+  }
+
+  void clauseStart;
+  return out;
 }
 
 /** Ground one dictated brand against the formulary. */
@@ -598,7 +785,7 @@ export function parsePrescription(
   const seenBrands = new Set<string>(medicines.map((m) => normalizeBrand(m.brand_name)));
 
   for (const clause of clauses) {
-    const candidates = extractDrugCandidates(clause);
+    const candidates = extractDrugCandidates(clause.text, formulary);
     if (candidates.length === 0) continue;
 
     for (const candidate of candidates) {
@@ -613,7 +800,13 @@ export function parsePrescription(
 
       // Instruction context = the rest of this clause (plus a small look-ahead
       // so "Dolo 650 subah-shaam" reads the timing that follows the brand).
-      const context = clause.slice(candidate.end) + " " + lookAhead(text, candidate.end);
+      //
+      // The clause offset is added so the slice is taken from the ORIGINAL
+      // transcript, not from the clause. Without that, a drug in the second
+      // clause reads the instructions of the first one.
+      const absEnd = clause.start + candidate.end;
+      const context =
+        clause.text.slice(candidate.end) + " " + lookAhead(text, absEnd);
 
       const med = buildMedicine(grounded, context, {
         timing_grid: [1, 0, 0],
@@ -622,6 +815,55 @@ export function parsePrescription(
       });
 
       medicines.push(med);
+    }
+  }
+
+  // 3) Non-Latin script pass: the doctor dictated in Hindi/Marathi/Tamil, so
+  //    the brand names are in Devanagari/Tamil and cannot match the Latin
+  //    formulary literally. The clause is romanised and matched phonetically.
+  //
+  //    This runs only when the literal pass found nothing, because a Latin
+  //    transcript that already produced medicines must not gain phonetic
+  //    duplicates.
+  if (medicines.length === 0 && needsPhoneticMatch(text)) {
+    const folded = foldScriptWithMap(text);
+    const phoneticIndex = buildPhoneticIndex(formulary);
+
+    for (const clause of splitMedicineClauses(folded.text)) {
+      const candidates = extractPhoneticCandidates(clause.text, clause.start, phoneticIndex);
+      if (candidates.length === 0) continue;
+
+      for (const candidate of candidates) {
+        const key = normalizeBrand(candidate.entry.brand_name);
+        if (!key || seenBrands.has(key)) continue;
+
+        const grounded = groundBrand(candidate.entry.brand_name, formulary);
+        if (grounded.score < 0.2 && grounded.alternatives.length === 0) continue;
+
+        seenBrands.add(key);
+
+        // Map the folded offsets back to the ORIGINAL text so the instruction
+        // context ("teen din", "khali pet") is read from the source script.
+        const absFoldedEnd = clause.start + candidate.end;
+        const absFoldedStart = clause.start + candidate.start;
+        const origEnd = folded.map[absFoldedEnd] ?? absFoldedEnd;
+        const origStart = folded.map[absFoldedStart] ?? absFoldedStart;
+
+        // The instruction words may be in Devanagari too, so fold them for
+        // the timing/food/duration resolvers (which are Latin-keyword based).
+        const context = foldScript(text.slice(origEnd, origEnd + 90));
+
+        const med = buildMedicine(grounded, context, {
+          timing_grid: [1, 0, 0],
+          food_rule: "After Food",
+          duration_days: 3,
+        });
+
+        // Keep the ORIGINAL spelling the doctor used, not the romanisation.
+        med.brand_name = text.slice(origStart, origEnd).trim() || grounded.brand_name;
+
+        medicines.push(med);
+      }
     }
   }
 

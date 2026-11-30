@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { useVoiceDictation } from "@/hooks/useVoiceDictation";
+import { MedicineNameInput } from "@/components/MedicineNameInput";
+import { useVoiceDictation, DICTATION_LANGUAGES } from "@/hooks/useVoiceDictation";
 import { formatMedicineLabel, gridLabel } from "@/lib/parser";
 import type {
   Capabilities,
@@ -93,6 +94,15 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
   const [showPrint, setShowPrint] = useState(false);
   const [expandedCard, setExpandedCard] = useState<number | null>(null);
 
+  /**
+   * The language the doctor dictates in.
+   *
+   * This is the RECOGNITION language (what the mic hears), which is
+   * independent of the patient's message language below. Hard-coding it to
+   * English is why only English was ever recognised.
+   */
+  const [dictationLang, setDictationLang] = useState<string>("en-IN");
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number | null>(null);
 
@@ -158,7 +168,8 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
 
   const dictation = useVoiceDictation({
     wisprEnabled,
-    lang: "en-IN",
+    lang: dictationLang,
+    wisprLanguage: dictationLang,
     onComplete: handleComplete,
     onTooShort: handleTooShort,
     minDurationMs: 1500,
@@ -324,6 +335,15 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
       };
     });
 
+    // A card the doctor added by hand has no parsed source: it must still
+    // carry a usable dosage string.
+    for (const med of medicines) {
+      if (!med.dosage) {
+        const total = med.timing_grid.reduce((a, b) => a + b, 0);
+        med.dosage = total === 0 ? "—" : total === 1 ? "1 tablet" : `1 tablet × ${total} times`;
+      }
+    }
+
     try {
       const res = await fetch("/api/prescriptions", {
         method: "POST",
@@ -342,6 +362,8 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
         prescription?: Prescription;
         error?: string;
         detail?: string;
+        pdfSent?: boolean;
+        deliveryMode?: string;
       };
 
       if (!res.ok || !data.prescription) {
@@ -356,7 +378,9 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
       setStatus("done");
       setNotice({
         kind: "success",
-        text: `Rx #${data.prescription.rx_id} sent to ${data.prescription.patient_name} on WhatsApp`,
+        text: `Rx #${data.prescription.rx_id} sent to ${data.prescription.patient_name} on WhatsApp${
+          data.pdfSent ? " (text + signed PDF)" : ""
+        }`,
       });
       onApproved(data.prescription);
     } catch {
@@ -366,14 +390,58 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
   }, [parsed, cards, hasUnverified, patient, onApproved]);
 
   const canApprove =
-    parsed !== null && cards.length > 0 && !hasUnverified && status !== "approving";
+    parsed !== null &&
+    cards.length > 0 &&
+    !hasUnverified &&
+    status !== "approving" &&
+    // A card with no brand name cannot be dispensed.
+    cards.every((c) => c.brand_name.trim().length > 0);
 
   /* ------------------------------------------------------------------ */
   /* Render                                                             */
   /* ------------------------------------------------------------------ */
 
+  /** The 4 stages of the flow, for the progress strip. */
+  const stages = [
+    { id: "capture", label: "Capture", done: status !== "idle" },
+    { id: "parse", label: "Extract", done: status === "parsed" || status === "approving" || status === "done" },
+    { id: "confirm", label: "Confirm", done: status === "done" },
+    { id: "send", label: "Send", done: status === "done" },
+  ] as const;
+
   return (
     <section className="flex h-full flex-col gap-4" aria-label="Doctor Workspace">
+      {/* Progress strip */}
+      <ol className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-card">
+        {stages.map((stage, i) => (
+          <li key={stage.id} className="flex flex-1 items-center gap-1">
+            <span
+              aria-current={stage.done ? "step" : undefined}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                stage.done
+                  ? "bg-clinical-600 text-white"
+                  : "bg-slate-100 text-slate-400"
+              }`}
+            >
+              {stage.done ? "✓" : i + 1}
+            </span>
+            <span
+              className={`truncate text-[11px] font-medium ${
+                stage.done ? "text-clinical-800" : "text-slate-400"
+              }`}
+            >
+              {stage.label}
+            </span>
+            {i < stages.length - 1 && (
+              <span
+                aria-hidden="true"
+                className={`ml-auto h-px flex-1 ${stage.done ? "bg-clinical-300" : "bg-slate-200"}`}
+              />
+            )}
+          </li>
+        ))}
+      </ol>
+
       {/* Capability notices */}
       {capabilities && !capabilities.wispr && (
         <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -453,6 +521,32 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
           </label>
         </div>
 
+        {/* Dictation language — the mic only hears the selected language */}
+        <div className="mt-4">
+          <label className="mb-1 block text-xs font-medium text-slate-600">
+            Dictation language
+            <span className="ml-1 font-normal text-slate-400">
+              (the mic recognises this language only)
+            </span>
+            <select
+              className="touch-target mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-clinical-600 focus:ring-2 focus:ring-clinical-100"
+              value={dictationLang}
+              onChange={(e) => {
+                setDictationLang(e.target.value);
+                setManualTranscript("");
+                setNotice(null);
+              }}
+              disabled={dictation.isRecording}
+            >
+              {DICTATION_LANGUAGES.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label} — {l.hint}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
         {/* Hold-to-dictate button */}
         <div className="mt-4">
           <button
@@ -499,9 +593,19 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
 
         {/* Transcript fallback box */}
         <div className="mt-4">
-          <label className="mb-1 block text-xs font-medium text-slate-600">
-            Transcript {dictation.unsupported ? "(speech unsupported — type below)" : "(editable)"}
-          </label>
+          <div className="mb-1 flex items-baseline justify-between gap-2">
+            <label className="block text-xs font-medium text-slate-600">
+              Transcript{" "}
+              {dictation.unsupported
+                ? "(speech unsupported — type below)"
+                : dictation.permissionDenied
+                  ? "(mic blocked — type below)"
+                  : "(editable)"}
+            </label>
+            <span className="text-[11px] text-slate-400">
+              ⌘/Ctrl + Enter to parse
+            </span>
+          </div>
           <textarea
             className={`w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2 ${
               dictation.unsupported || dictation.permissionDenied
@@ -510,6 +614,12 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
             }`}
             value={manualTranscript}
             onChange={(e) => setManualTranscript(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                void parseManual();
+              }
+            }}
             placeholder="e.g. Ramesh ji, viral fever hai. Dolo 650 subah-shaam…"
           />
           <button
@@ -571,6 +681,23 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
             </p>
           )}
 
+          {/* Nothing was recognised — offer a way out instead of a dead end. */}
+          {parsed.medicines.length === 0 && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-4">
+              <p className="text-sm font-semibold text-amber-900">
+                No medicine could be read from that dictation.
+              </p>
+              <p className="mt-1 text-xs text-amber-800">
+                The brand names are usually the hard part — the speech engine
+                lower-cases them. Edit the transcript above and type the brand
+                names exactly as printed on the pack (for example{" "}
+                <span className="font-semibold">Dolo 650</span> or{" "}
+                <span className="font-semibold">Pan-D</span>), then press Parse
+                transcript.
+              </p>
+            </div>
+          )}
+
           <div className="space-y-3">
             {cards.map((card, index) => {
               const source = parsed.medicines[index];
@@ -579,7 +706,12 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
 
               return (
                 <article
-                  key={`${card.brand_name}-${index}`}
+                  // The key MUST NOT include the brand name: the brand name
+                  // changes on every keystroke, and a changing key remounts
+                  // the whole card, which drops focus from the input and
+                  // sends the caret back to the start. The index is stable
+                  // for the lifetime of the prescription.
+                  key={`medicine-${index}`}
                   className={`rounded-lg border p-3 ${
                     unverified
                       ? "border-amber-300 bg-amber-50"
@@ -694,14 +826,21 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
 
                   {expandedCard === index && (
                     <div className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2">
-                      <label className="block text-xs text-slate-600">
-                        Brand name
-                        <input
-                          className="touch-target mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-                          value={card.brand_name}
-                          onChange={(e) => updateCard(index, { brand_name: e.target.value })}
-                        />
-                      </label>
+                      {/* The type-ahead field keeps its own DOM node, so the
+                          caret never jumps while the doctor types. */}
+                      <MedicineNameInput
+                        value={card.brand_name}
+                        onChange={(value) => updateCard(index, { brand_name: value })}
+                        onPick={(s) =>
+                          updateCard(index, {
+                            brand_name: s.brand_name,
+                            generic_name: s.generic_name,
+                            strength: s.strength,
+                            schedule_class: s.schedule_class,
+                          })
+                        }
+                        label="Brand name"
+                      />
                       <label className="block text-xs text-slate-600">
                         Generic name
                         <input
@@ -762,6 +901,29 @@ export function DoctorWorkspace({ capabilities, onApproved }: DoctorWorkspacePro
               );
             })}
           </div>
+
+          {/* Add a medicine the dictation missed */}
+          <button
+            type="button"
+            onClick={() => {
+              setCards((prev) => [
+                ...prev,
+                {
+                  brand_name: "",
+                  generic_name: "",
+                  strength: "",
+                  timing_grid: [1, 0, 0],
+                  food_rule: "After Food",
+                  duration_days: 3,
+                  schedule_class: "H",
+                },
+              ]);
+              setExpandedCard(cards.length);
+            }}
+            className="touch-target mt-3 w-full rounded-lg border border-dashed border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:border-clinical-400 hover:bg-clinical-50 hover:text-clinical-700"
+          >
+            + Add another medicine
+          </button>
 
           {/* Schedule X banner */}
           {hasScheduleX && (

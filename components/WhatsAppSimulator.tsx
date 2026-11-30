@@ -129,6 +129,37 @@ export function WhatsAppSimulator({ prescription, origin }: WhatsAppSimulatorPro
             <span>{tick === "sent" ? "Sent" : tick === "delivered" ? "Delivered" : "Read"}</span>
           </div>
         </div>
+
+        {/* The PDF attachment — sent right after the text message. */}
+        <div className="ml-auto mt-2 max-w-[90%]">
+          <a
+            href={`/api/pdf/${prescription.rx_id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-3 rounded-2xl rounded-br-sm border border-slate-200 bg-white p-3 shadow-sm hover:bg-slate-50"
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-50 text-lg"
+            >
+              📄
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-semibold text-slate-900">
+                {prescription.rx_id}.pdf
+              </span>
+              <span className="block text-[11px] text-slate-500">
+                Signed prescription · scan the QR to verify
+              </span>
+            </span>
+            <span
+              aria-label={prescription.pdf_sent ? "Sent" : "Ready to send"}
+              className="ml-auto shrink-0 text-[11px] text-slate-400"
+            >
+              {prescription.pdf_sent ? "✓✓ Sent" : "PDF"}
+            </span>
+          </a>
+        </div>
       </div>
 
       {/* Actions */}

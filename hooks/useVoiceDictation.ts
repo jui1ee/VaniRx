@@ -36,12 +36,38 @@ export interface DictationState {
   error: string | null;
 }
 
+/**
+ * Dictation languages the doctor can pick.
+ *
+ * The Web Speech API ships one recogniser per language and Chrome will NOT
+ * transcribe Hindi or Tamil speech with an `en-IN` recogniser — it either
+ * returns English guesses or nothing. So the language has to be selectable,
+ * and the label has to say plainly that only the selected language is heard.
+ */
+export const DICTATION_LANGUAGES = [
+  { id: "en-IN", label: "English (Hinglish)", hint: "Mixed Hindi-English, Latin script" },
+  { id: "hi-IN", label: "Hindi", hint: "हिंदी — Devanagari script" },
+  { id: "mr-IN", label: "Marathi", hint: "मराठी — Devanagari script" },
+  { id: "ta-IN", label: "Tamil", hint: "தமிழ் — Tamil script" },
+  { id: "bn-IN", label: "Bengali", hint: "বাংলা — Bengali script" },
+] as const;
+
+/** The dictation language ids. */
+export type DictationLanguage = (typeof DICTATION_LANGUAGES)[number]["id"];
+
 /** Options for {@link useVoiceDictation}. */
 export interface UseVoiceDictationOptions {
   /** Server capability flags (from /api/capabilities). */
   wisprEnabled: boolean;
   /** Language tag for the Web Speech API. */
   lang?: string;
+  /**
+   * The language the doctor actually speaks, for the Wispr engine.
+   *
+   * Wispr auto-detects, but an explicit language is more accurate for
+   * clinical dictation. Defaults to the Web Speech `lang`.
+   */
+  wisprLanguage?: string;
   /** Fired when the mic is released, with the final transcript + duration. */
   onComplete?: (transcript: string, durationMs: number) => void;
   /** Fired when the mic is released with too little audio to be useful. */
@@ -67,6 +93,7 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
   const {
     wisprEnabled = false,
     lang = "en-IN",
+    wisprLanguage,
     onComplete,
     onTooShort,
     minDurationMs = DEFAULT_MIN_MS,
@@ -92,6 +119,17 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
   const wisprSocketRef = useRef<WebSocket | null>(null);
   const wisprStreamRef = useRef<MediaStream | null>(null);
   const cancelledRef = useRef(false);
+
+  /**
+   * The live transcript, kept in a ref as well as in state.
+   *
+   * `stop()` has to read the transcript AFTER the last speech result has
+   * arrived. React state is one render behind, so on a quick press-and-
+   * release the final words would be missing — the doctor would see the
+   * transcript cut off just before the medicine name. The ref is updated
+   * synchronously by the engine callbacks, so it is always current.
+   */
+  const transcriptRef = useRef("");
 
   /** Feature detection for the Web Speech API. */
   const speechSupported =
@@ -187,7 +225,10 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
           interim += alternative.transcript;
         }
       }
-      setState((s) => ({ ...s, transcript: `${finalText}${interim}`.trim() }));
+      const next = `${finalText}${interim}`.trim();
+      // Update the ref synchronously so `stop()` never reads a stale value.
+      transcriptRef.current = next;
+      setState((s) => ({ ...s, transcript: next }));
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
@@ -275,7 +316,9 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
             session: {
               model: WISPR_MODEL,
               token,
-              language: "en-IN",
+              // The doctor's chosen language, not a hard-coded English.
+              // A hard-coded "en-IN" here is why only English was ever heard.
+              language: wisprLanguage ?? lang,
               // Seeded with the top formulary brands plus common clinical
               // phrases so the model does not mangle brand names.
               dictionary_context: dictionary,
@@ -292,8 +335,11 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
             delta?: string;
           };
           if (data.type === "transcript.delta" && data.delta) {
+            const next = state.transcript + data.delta;
+            transcriptRef.current = next;
             setState((s) => ({ ...s, transcript: s.transcript + data.delta }));
           } else if (data.type === "transcript.final" && data.text) {
+            transcriptRef.current = data.text;
             setState((s) => ({ ...s, transcript: data.text ?? s.transcript }));
           }
         } catch {
@@ -321,7 +367,7 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
       }));
       await startWebSpeech();
     }
-  }, [startWebSpeech]);
+  }, [startWebSpeech, wisprLanguage, lang]);
 
   /** Starts capture: mic stream, waveform analyser, duration timer, engine. */
   const start = useCallback(async () => {
@@ -336,6 +382,7 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
       durationMs: 0,
       error: null,
     }));
+    transcriptRef.current = "";
 
     // Microphone stream for the waveform (and for Wispr when enabled).
     try {
@@ -384,6 +431,12 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
 
     const durationMs = Date.now() - startedAtRef.current;
 
+    // Give the engine a beat to deliver its last result before we tear it
+    // down. The browser fires `onresult` asynchronously, so a quick
+    // press-and-release would otherwise lose the final words — usually the
+    // medicine name itself.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
     // Stop the Web Speech recogniser.
     const recognition = recognitionRef.current;
     if (recognition) {
@@ -399,7 +452,8 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
     cleanupAudio();
     cleanupWispr();
 
-    const transcript = state.transcript.trim();
+    // Read the ref, not the state: the state may be one render behind.
+    const transcript = transcriptRef.current.trim();
 
     setState((s) => ({
       ...s,
@@ -415,7 +469,7 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
     }
 
     onComplete?.(transcript, durationMs);
-  }, [state.isRecording, state.transcript, minDurationMs, onComplete, onTooShort, cleanupAudio, cleanupWispr]);
+  }, [state.isRecording, minDurationMs, onComplete, onTooShort, cleanupAudio, cleanupWispr]);
 
   /** Reads the current waveform amplitude (0..1) for the canvas. */
   const readWaveform = useCallback((): number => {
@@ -433,6 +487,7 @@ export function useVoiceDictation(options: UseVoiceDictationOptions) {
 
   /** Clears the transcript (used by the editable fallback box). */
   const setTranscript = useCallback((text: string) => {
+    transcriptRef.current = text;
     setState((s) => ({ ...s, transcript: text }));
   }, []);
 

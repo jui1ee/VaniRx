@@ -120,6 +120,8 @@ export interface Prescription {
   dispensed_at: string | null;
   /** Delivery mode actually used when the Rx was created. */
   delivery_mode: DeliveryMode;
+  /** True when the signed PDF was also sent through WhatsApp. */
+  pdf_sent?: boolean;
   /** Free-text template body rendered to the patient. */
   message: string;
   /** Language used to render `message`. */
@@ -128,6 +130,18 @@ export interface Prescription {
 
 /** How the patient message was (or was not) delivered. */
 export type DeliveryMode = "simulator_and_deep_link" | "whatsapp_cloud_api";
+
+/** One suggested brand, returned by the medicine suggestion endpoint. */
+export interface MedicineSuggestion {
+  brand_name: string;
+  generic_name: string;
+  strength: string;
+  manufacturer: string;
+  form: string;
+  schedule_class: ScheduleClass;
+  /** 0..1 match confidence against what the doctor typed. */
+  score: number;
+}
 
 /** Capability flags exposed by `GET /api/capabilities`. */
 export interface Capabilities {
